@@ -1,0 +1,17 @@
+services:
+  # Service with auth and workspace mounts
+  claude-auth-workspace:
+    build:
+      context: ${CONTEXT}
+      dockerfile: ${CLAUDE_CONTAINER_DIR}/Dockerfile.claude
+    stdin_open: true
+    tty: true
+    userns_mode: keep-id:uid=1000,gid=1000
+    #profiles:
+    # Check this
+    #- auth-workspace
+    volumes:
+      - ${CLAUDE_HOST_JSON:-${HOME}/.claude-container.json}:/home/node/.claude.json
+      - ${CLAUDE_HOST_DIR:-${HOME}/.claude-container}:/home/node/.claude
+      - ${CONTEXT}:/workspace
+    working_dir: /workspace
