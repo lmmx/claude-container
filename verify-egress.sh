@@ -67,5 +67,44 @@ for d in "$HOME/.ssh" "$HOME/.aws" "$HOME/.gnupg"; do
 done
 
 echo
+echo "--- mount modes (empirical: what the agent can actually do) ---"
+
+probe_write() {
+  [ -d "$1" ] || return 0
+  if touch "$1/.write-probe" 2>/dev/null; then
+    rm -f "$1/.write-probe"
+    printf '     %-38s writable\n' "$1"
+  else
+    printf '     %-38s not writable\n' "$1"
+  fi
+}
+
+probe_write /workspace
+for d in /mnt/*; do
+  probe_write "$d"
+done
+
+# A read-only mount stops writes and does nothing about reads, and reads are the
+# exfiltration half of the threat model. Every .env, .npmrc and stray key under a
+# mounted tree is in scope for the agent and for anything it runs -- and with
+# unrestricted egress that is a live path out. Mount the specific repo, never the parent.
+echo
+echo "--- secret-shaped files in mounted trees ---"
+
+FOUND=$(find /workspace /mnt -maxdepth 4 \
+  \( -name node_modules -o -name .git \) -prune -o \
+  -type f \( -name '.env' -o -name '.env.*' -o -name '.npmrc' -o -name '.netrc' \
+             -o -name '.pypirc' -o -name 'id_rsa' -o -name 'id_ed25519' \
+             -o -name '*.pem' -o -name 'credentials' \) -print \
+  2>/dev/null | head -20)
+
+if [ -n "$FOUND" ]; then
+  echo "$FOUND" | sed 's/^/     ! /'
+  echo "     ^ readable regardless of the mount being read-only"
+else
+  printf 'ok   %-38s (%s)\n' "no secret-shaped files mounted" none
+fi
+
+echo
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

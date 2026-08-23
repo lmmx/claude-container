@@ -2,4 +2,3 @@ services:
   claude-auth-workspace:
     tty: false
     stdin_open: false
-    entrypoint: ["claude", "--dangerously-skip-permissions", "-p"]
