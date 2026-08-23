@@ -192,7 +192,7 @@ Squid logs denied requests too, so check the status field to separate *reached f
 | `compose.locked.yml` | Adds the internal network, the gateway, proxy env vars. |
 | `compose.permissive.yml` | Swaps the gateway's allowlist for permit-all. |
 | `compose.headless.yml` | Drops the TTY. |
-| `Dockerfile.claude` | Workspace image. Node 20, non-root, pinned Claude Code. |
+| `Dockerfile.claude` | Workspace image. Node 20, non-root, latest Claude Code. |
 | `Dockerfile.proxy` | Gateway image. Alpine, pinned Squid. |
 | `squid.conf` | Allowlist. |
 | `squid.permissive.conf` | Permit-all, for measurement. |
@@ -236,6 +236,7 @@ memory controller. The runner probes for that and warns instead of failing.
 Pinned deliberately, since unpinned installs are the thing a container is meant to
 contain:
 
-- `CLAUDE_CODE_VERSION` in `Dockerfile.claude`
 - `squid=6.9-r0` in `Dockerfile.proxy` (verify against your Alpine tag with
   `apk policy squid`)
+- `CLAUDE_CODE_VERSION` in `Dockerfile.claude` is the exception, which is left as latest
+  as we accept Claude Code itself as trusted, and isolate it in the container.
