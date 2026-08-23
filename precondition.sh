@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Proves podman gives a genuinely isolated internal network.
-# Run once, before building anything else. If this fails, stop.
 set -uo pipefail
 
 NET=caged-probe
