@@ -4,6 +4,7 @@ set -euo pipefail
 trap 'exit 1' INT
 
 BUILD=0
+RESTRICTED=1
 IMAGE_NAME="localhost/claude-container_claude-auth-workspace"
 
 export PODMAN_COMPOSE_PROVIDER=podman-compose
@@ -25,10 +26,12 @@ usage() {
 Usage: $(basename "$0") [OPTIONS] <directory>
 
 Launch a containerized Claude workspace in the given directory.
+The network is restricted by default: egress permits Anthropic only.
 
 Options:
-  -b, --build    Force a rebuild of the container image
-  -h, --help     Show this help message and exit
+  -b, --build                  Force a rebuild of the container image
+  -n, --unrestricted-network   Disable the egress gateway (full internet)
+  -h, --help                   Show this help message and exit
 EOF
 }
 
@@ -38,6 +41,10 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     -b|--build)
       BUILD=1
+      shift
+      ;;
+    -n|--unrestricted-network)
+      RESTRICTED=0
       shift
       ;;
     -h|--help)
@@ -64,8 +71,30 @@ echo "RUN DIR: $RUN_DIR"
 WORKING_DIR=$( cd "$1" > /dev/null && pwd )
 cd "$WORKING_DIR" || exit 1
 
-if [[ $BUILD -eq 1 ]]; then
-  CONTEXT="$WORKING_DIR" CLAUDE_CONTAINER_DIR="$RUN_DIR" podman compose -f "$RUN_DIR/compose.yml" --in-pod false run --rm --build claude-auth-workspace
+# Restricted mode layers compose.locked.yml over the base config: it adds the
+# internal network, the egress gateway, and the proxy env vars on the workspace.
+COMPOSE_ARGS=(-f "$RUN_DIR/compose.yml")
+BUILD_FLAG=()
+[[ $BUILD -eq 1 ]] && BUILD_FLAG=(--build)
+
+if [[ $RESTRICTED -eq 1 ]]; then
+  COMPOSE_ARGS+=(-f "$RUN_DIR/compose.locked.yml")
+  echo "NETWORK: RESTRICTED (egress gateway, Anthropic allowlist)"
+
+  teardown() {
+    CONTEXT="$WORKING_DIR" CLAUDE_CONTAINER_DIR="$RUN_DIR" \
+      podman compose "${COMPOSE_ARGS[@]}" down >/dev/null 2>&1 || true
+  }
+  trap teardown EXIT
+
+  # Start the gateway first; `run` does not reliably honour depends_on.
+  CONTEXT="$WORKING_DIR" CLAUDE_CONTAINER_DIR="$RUN_DIR" \
+    podman compose "${COMPOSE_ARGS[@]}" --in-pod false \
+    up -d "${BUILD_FLAG[@]}" proxy
 else
-  CONTEXT="$WORKING_DIR" CLAUDE_CONTAINER_DIR="$RUN_DIR" podman compose -f "$RUN_DIR/compose.yml" --in-pod false run --rm claude-auth-workspace
+  echo "WARNING: NETWORK: UNRESTRICTED (no egress control)"
 fi
+
+CONTEXT="$WORKING_DIR" CLAUDE_CONTAINER_DIR="$RUN_DIR" \
+  podman compose "${COMPOSE_ARGS[@]}" --in-pod false \
+  run --rm "${BUILD_FLAG[@]}" claude-auth-workspace

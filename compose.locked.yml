@@ -1,0 +1,27 @@
+networks:
+  caged:
+    internal: true
+  egress: {}
+
+services:
+  proxy:
+    build:
+      context: ${CLAUDE_CONTAINER_DIR}
+      dockerfile: ${CLAUDE_CONTAINER_DIR}/Dockerfile.proxy
+    networks: [caged, egress]
+    restart: "no"
+    #volumes:
+    #  - ${CLAUDE_CONTAINER_DIR}/squid.permissive.conf:/etc/squid/squid.conf:ro
+
+  claude-auth-workspace:
+    networks: [caged]
+    environment:
+      HTTPS_PROXY: http://proxy:3128
+      HTTP_PROXY: http://proxy:3128
+      https_proxy: http://proxy:3128
+      http_proxy: http://proxy:3128
+      DISABLE_TELEMETRY: "1"
+      DISABLE_ERROR_REPORTING: "1"
+      DISABLE_AUTOUPDATER: "1"
+    volumes:
+      - ${CLAUDE_CONTAINER_DIR}/verify-egress.sh:/usr/local/bin/verify-egress:ro
