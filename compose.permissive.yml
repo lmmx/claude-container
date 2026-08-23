@@ -1,0 +1,4 @@
+services:
+  proxy:
+    volumes:
+      - ${CLAUDE_CONTAINER_DIR}/squid.permissive.conf:/etc/squid/squid.conf:ro

@@ -10,8 +10,6 @@ services:
       dockerfile: ${CLAUDE_CONTAINER_DIR}/Dockerfile.proxy
     networks: [caged, egress]
     restart: "no"
-    # volumes:
-    #   - ${CLAUDE_CONTAINER_DIR}/squid.permissive.conf:/etc/squid/squid.conf:ro
 
   claude-auth-workspace:
     networks: [caged]

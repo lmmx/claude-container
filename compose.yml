@@ -14,4 +14,5 @@ services:
       - ${CLAUDE_HOST_JSON:-${HOME}/.claude-container.json}:/home/node/.claude.json
       - ${CLAUDE_HOST_DIR:-${HOME}/.claude-container}:/home/node/.claude
       - ${CONTEXT}:/workspace
+      - ${CLAUDE_CONTAINER_DIR}/verify-egress.sh:/usr/local/bin/verify-egress:ro
     working_dir: /workspace

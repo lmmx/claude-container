@@ -4,7 +4,8 @@ set -euo pipefail
 trap 'exit 1' INT
 
 BUILD=0
-RESTRICTED=1
+GATEWAY=1
+ALLOWLIST=1
 PROMPT=""
 IMAGE_NAME="localhost/claude-container_claude-auth-workspace"
 
@@ -31,7 +32,9 @@ The network is restricted by default: egress permits Anthropic only.
 
 Options:
   -b, --build                  Force a rebuild of the container image
-  -n, --unrestricted-network   Disable the egress gateway (full internet)
+  -n, --unrestricted-network   Permit all HTTP(S) egress, still via the gateway
+                               (all requests logged; non-HTTP still blocked)
+      --no-gateway             Bypass the gateway entirely. Nothing is logged.
   -p, --prompt TEXT            Run headless with TEXT as the prompt, then exit
   -h, --help                   Show this help message and exit
 EOF
@@ -46,7 +49,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -n|--unrestricted-network)
-      RESTRICTED=0
+      ALLOWLIST=0
+      shift
+      ;;
+    --no-gateway)
+      GATEWAY=0
       shift
       ;;
     -p|--prompt)
@@ -81,19 +88,43 @@ echo "RUN DIR: $RUN_DIR"
 WORKING_DIR=$( cd "$1" > /dev/null && pwd )
 cd "$WORKING_DIR" || exit 1
 
-# Restricted mode layers compose.locked.yml over the base config: it adds the
-# internal network, the egress gateway, and the proxy env vars on the workspace.
-# Headless mode layers compose.headless.yml on top of whichever network mode is
-# active: it drops the TTY and swaps the entrypoint for `claude -p`.
+# compose.locked.yml   adds the internal network, the gateway, and proxy env vars
+# compose.permissive.yml  swaps the gateway's allowlist for permit-all
+# compose.headless.yml    drops the TTY and swaps the entrypoint for `claude -p`
 COMPOSE_ARGS=(-f "$RUN_DIR/compose.yml")
 BUILD_FLAG=()
 [[ $BUILD -eq 1 ]] && BUILD_FLAG=(--build)
 
-if [[ $RESTRICTED -eq 1 ]]; then
+EGRESS_LOG="${CLAUDE_EGRESS_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/claude-container/egress.log}"
+
+if [[ $GATEWAY -eq 1 ]]; then
   COMPOSE_ARGS+=(-f "$RUN_DIR/compose.locked.yml")
-  echo "NETWORK: RESTRICTED (egress gateway, Anthropic allowlist)"
+
+  if [[ $ALLOWLIST -eq 1 ]]; then
+    MODE_LABEL="restricted"
+    echo "EGRESS: RESTRICTED (allowlist, logged)"
+  else
+    COMPOSE_ARGS+=(-f "$RUN_DIR/compose.permissive.yml")
+    MODE_LABEL="permissive"
+    echo "EGRESS: PERMISSIVE (all HTTP(S) permitted, logged)"
+  fi
+
+  mkdir -p "$(dirname "$EGRESS_LOG")"
 
   teardown() {
+    local cid
+    cid=$(podman ps -aq \
+      --filter label=io.podman.compose.project=claude-container \
+      --filter label=com.docker.compose.service=proxy 2>/dev/null | head -1)
+    if [[ -n "$cid" ]]; then
+      {
+        echo "=== $(date -Is) egress=$MODE_LABEL mode=${PROMPT:+headless}${PROMPT:-interactive} dir=$WORKING_DIR"
+        podman logs "$cid" 2>&1
+      } >> "$EGRESS_LOG" || echo "WARNING: could not write $EGRESS_LOG" >&2
+      echo "egress log appended to $EGRESS_LOG" >&2
+    else
+      echo "WARNING: no proxy container found to log" >&2
+    fi
     CONTEXT="$WORKING_DIR" CLAUDE_CONTAINER_DIR="$RUN_DIR" \
       podman compose "${COMPOSE_ARGS[@]}" down >/dev/null 2>&1 || true
   }
@@ -104,7 +135,7 @@ if [[ $RESTRICTED -eq 1 ]]; then
     podman compose "${COMPOSE_ARGS[@]}" --in-pod false \
     up -d "${BUILD_FLAG[@]}" proxy
 else
-  echo "WARNING: NETWORK: UNRESTRICTED (no egress control)"
+  echo "WARNING: EGRESS: UNOBSERVED (no gateway, nothing logged)"
 fi
 
 if [[ -n "$PROMPT" ]]; then
