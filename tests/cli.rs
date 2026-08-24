@@ -1,0 +1,339 @@
+//! What the argument line means, and what it turns into.
+//!
+//! These assert the parts of the runner that decide what podman is told: how the
+//! positional tail splits, which flags are forwarded and in what order, which
+//! directories become mounts, and what the generated compose layer says. Nothing here
+//! needs podman, because none of it runs a container.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use claude_container::cli::Args;
+use claude_container::compose::{self, PlanInput};
+use claude_container::egress::Session;
+use claude_container::mounts::{self, Mode};
+
+fn parse(words: &[&str]) -> Args {
+    let owned: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    Args::parse_from(&owned).expect("should parse")
+}
+
+/// The failure text a user would actually read, rendered by the same function `parse()`
+/// prints -- a harness that formats its own approximation proves nothing.
+fn parse_err(words: &[&str]) -> String {
+    let owned: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    match Args::parse_from(&owned) {
+        Ok(_) => panic!("expected a parse failure for {words:?}"),
+        Err(e) => usage::render_failure(Args::spec(), &owned, &e),
+    }
+}
+
+/// A directory tree under a unique temp root, so tests do not collide.
+fn scratch(name: &str, children: &[&str]) -> PathBuf {
+    let root =
+        std::env::temp_dir().join(format!("cc-test-{}-{}-{name}", std::process::id(), line!()));
+    let _ = fs::remove_dir_all(&root);
+    for c in children {
+        fs::create_dir_all(root.join(c)).unwrap();
+    }
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+// ---- the positional tail ----
+
+#[test]
+fn extra_directories_and_passthrough_split_on_the_double_dash() {
+    let a = parse(&["/ws", "/one", "/two", "--", "--max-turns", "3"]);
+
+    assert_eq!(a.dir, Some(PathBuf::from("/ws")));
+    assert_eq!(a.extra, vec![PathBuf::from("/one"), PathBuf::from("/two")]);
+    assert_eq!(a.passthrough, vec!["--max-turns", "3"]);
+}
+
+#[test]
+fn a_tail_without_a_double_dash_is_all_directories() {
+    let a = parse(&["/ws", "/one"]);
+    assert_eq!(a.extra, vec![PathBuf::from("/one")]);
+    assert!(a.passthrough.is_empty());
+}
+
+#[test]
+fn a_flag_we_also_define_survives_the_double_dash() {
+    // `--ro` after `--` is claude's problem, not ours: it must not become a mount.
+    let a = parse(&["/ws", "--", "--ro", "/etc"]);
+    assert!(a.ro.is_empty());
+    assert!(a.extra.is_empty());
+    assert_eq!(a.passthrough, vec!["--ro", "/etc"]);
+}
+
+#[test]
+fn flags_may_follow_the_extra_directories() {
+    // The shell version parsed flags in any position; this keeps that.
+    let a = parse(&["/ws", "/one", "--ro", "/ref"]);
+    assert_eq!(a.ro, vec![PathBuf::from("/ref")]);
+    assert_eq!(a.extra, vec![PathBuf::from("/one")]);
+}
+
+// ---- resume, and the ambiguity that made it take `=` ----
+
+#[test]
+fn a_bare_resume_leaves_the_following_directory_alone() {
+    let a = parse(&["-r", "/ws"]);
+    assert_eq!(a.resume, Some(None));
+    assert_eq!(a.dir, Some(PathBuf::from("/ws")));
+}
+
+#[test]
+fn resume_with_an_id_takes_it_with_an_equals() {
+    for words in [
+        ["-r=abc123", "/ws"].as_slice(),
+        ["--resume=abc123", "/ws"].as_slice(),
+    ] {
+        let a = parse(words);
+        assert_eq!(a.resume, Some(Some("abc123".into())));
+        assert_eq!(a.dir, Some(PathBuf::from("/ws")));
+    }
+}
+
+#[test]
+fn no_resume_flag_is_none() {
+    assert_eq!(parse(&["/ws"]).resume, None);
+}
+
+// ---- forwarding ----
+
+#[test]
+fn recognised_flags_are_rebuilt_for_claude() {
+    let a = parse(&[
+        "--model",
+        "opus",
+        "--effort",
+        "high",
+        "-c",
+        "--fork-session",
+        "/ws",
+    ]);
+    assert_eq!(
+        a.claude_args(),
+        vec![
+            "--continue",
+            "--fork-session",
+            "--model",
+            "opus",
+            "--effort",
+            "high"
+        ]
+    );
+}
+
+#[test]
+fn print_forwards_the_flag_but_not_the_prompt() {
+    // The prompt goes last on the command line, after the passthrough args, so it is
+    // not part of the flag list.
+    let a = parse(&["-p", "summarise this", "/ws"]);
+    assert_eq!(a.claude_args(), vec!["--print"]);
+    assert_eq!(a.print.as_deref(), Some("summarise this"));
+}
+
+#[test]
+fn prompt_is_an_alias_for_print() {
+    assert_eq!(
+        parse(&["--prompt", "hi", "/ws"]).print.as_deref(),
+        Some("hi")
+    );
+}
+
+#[test]
+fn remote_surface_flags_are_reported_for_the_allowlist_warning() {
+    let a = parse(&["--cloud", "--rc", "/ws"]);
+    assert_eq!(a.remote_flags(), vec!["--cloud", "--rc"]);
+    assert_eq!(parse(&["/ws"]).remote_flags(), Vec::<&str>::new());
+}
+
+#[test]
+fn remote_control_is_an_alias_for_rc() {
+    assert!(parse(&["--remote-control", "/ws"]).remote_control);
+}
+
+// ---- refusals ----
+
+#[test]
+fn an_unknown_flag_is_refused_rather_than_read_as_a_directory() {
+    let e = parse_err(&["--nonsense", "/ws"]);
+    assert!(e.contains("nonsense"), "{e}");
+}
+
+#[test]
+fn output_format_requires_a_prompt() {
+    let e = parse_err(&["--output-format", "json", "/ws"]);
+    assert!(e.contains("--print"), "{e}");
+}
+
+#[test]
+fn effort_rejects_a_level_that_does_not_exist() {
+    let e = parse_err(&["--effort", "extreme", "/ws"]);
+    assert!(e.contains("extreme"), "{e}");
+}
+
+#[test]
+fn a_missing_workspace_is_refused() {
+    let e = parse_err(&[]);
+    assert!(e.to_lowercase().contains("required"), "{e}");
+}
+
+#[test]
+fn the_precondition_check_needs_no_workspace() {
+    let a = parse(&["--precondition"]);
+    assert!(a.precondition);
+    assert!(a.dir.is_none());
+}
+
+#[test]
+fn the_precondition_check_must_be_given_alone() {
+    let e = parse_err(&["--precondition", "/ws"]);
+    assert!(e.contains("precondition"), "{e}");
+}
+
+// ---- mounts ----
+
+#[test]
+fn writable_and_read_only_directories_become_mounts_under_mnt() {
+    let root = scratch("mounts", &["notes", "reference"]);
+    let m = mounts::collect(&[root.join("notes")], &[root.join("reference")]).unwrap();
+
+    assert_eq!(m.len(), 2);
+    assert_eq!(m[0].target(), "/mnt/notes");
+    assert_eq!(m[0].mode, Mode::Rw);
+    assert_eq!(m[1].target(), "/mnt/reference");
+    assert_eq!(m[1].mode, Mode::Ro);
+
+    assert_eq!(
+        mounts::add_dir_args(&m),
+        vec!["--add-dir", "/mnt/notes", "--add-dir", "/mnt/reference"]
+    );
+    assert_eq!(m[1].describe(), "/mnt/reference:ro");
+}
+
+#[test]
+fn two_directories_with_one_basename_are_refused() {
+    let root = scratch("collide", &["a/src", "b/src"]);
+    let err = mounts::collect(&[root.join("a/src"), root.join("b/src")], &[]).unwrap_err();
+
+    assert!(err.contains("basename 'src'"), "{err}");
+    assert!(err.contains("/mnt/src"), "{err}");
+}
+
+#[test]
+fn a_directory_that_does_not_exist_is_refused() {
+    let err = mounts::collect(&[PathBuf::from("/definitely/not/here")], &[]).unwrap_err();
+    assert!(err.contains("not a directory"), "{err}");
+}
+
+#[test]
+fn the_selinux_option_is_appended_to_the_volume_line() {
+    let root = scratch("selinux", &["notes"]);
+    let m = mounts::collect(&[root.join("notes")], &[]).unwrap();
+
+    assert!(m[0].volume_line("").ends_with(":/mnt/notes:rw"));
+    assert!(m[0].volume_line(",z").ends_with(":/mnt/notes:rw,z"));
+}
+
+// ---- the generated compose layer ----
+
+fn plan_input<'a>(
+    workspace: &'a Path,
+    mounts: &'a [mounts::Mount],
+    ro_workspace: bool,
+    mem: Option<&'a str>,
+) -> PlanInput<'a> {
+    PlanInput {
+        gateway: true,
+        headless: false,
+        ro_workspace,
+        workspace,
+        mounts,
+        selinux: "",
+        mem_limit: mem,
+    }
+}
+
+#[test]
+fn nothing_to_override_generates_no_file() {
+    let ws = PathBuf::from("/ws");
+    let input = plan_input(&ws, &[], false, None);
+    assert!(compose::override_yaml(&input).is_none());
+}
+
+#[test]
+fn the_override_carries_mounts_and_memory_limits() {
+    let root = scratch("override", &["notes"]);
+    let m = mounts::collect(&[root.join("notes")], &[]).unwrap();
+    let ws = PathBuf::from("/ws");
+
+    let yaml = compose::override_yaml(&plan_input(&ws, &m, true, Some("4g"))).unwrap();
+
+    assert!(
+        yaml.starts_with("services:\n  claude-auth-workspace:\n"),
+        "{yaml}"
+    );
+    assert!(yaml.contains("    volumes:\n"), "{yaml}");
+    assert!(yaml.contains("      - /ws:/workspace:ro\n"), "{yaml}");
+    assert!(yaml.contains(":/mnt/notes:rw\n"), "{yaml}");
+    assert!(yaml.contains("    mem_limit: 4g\n"), "{yaml}");
+    assert!(yaml.contains("    memswap_limit: 4g\n"), "{yaml}");
+}
+
+#[test]
+fn a_read_only_workspace_precedes_the_extra_mounts() {
+    let root = scratch("order", &["notes"]);
+    let m = mounts::collect(&[root.join("notes")], &[]).unwrap();
+    let ws = PathBuf::from("/ws");
+
+    let yaml = compose::override_yaml(&plan_input(&ws, &m, true, None)).unwrap();
+    let ws_at = yaml.find("/workspace:ro").unwrap();
+    let mnt_at = yaml.find("/mnt/notes").unwrap();
+    assert!(ws_at < mnt_at, "{yaml}");
+}
+
+// ---- the egress log header ----
+
+#[test]
+fn the_header_keeps_the_timestamp_in_field_two() {
+    // README documents `awk '/^=== /{m=$2} ...'` against this file.
+    let session = Session::new(
+        "restricted",
+        "headless",
+        Path::new("/ws"),
+        "rw",
+        &[],
+        &["--print".to_string()],
+    );
+    let header = session.header();
+    let fields: Vec<&str> = header.split_whitespace().collect();
+
+    assert_eq!(fields[0], "===");
+    assert!(
+        fields[1].starts_with("20") && fields[1].ends_with('Z'),
+        "{header}"
+    );
+    assert_eq!(fields[2], "egress=restricted");
+    assert!(header.contains("mounts=none"), "{header}");
+    assert!(header.contains("claude_args=--print"), "{header}");
+}
+
+#[test]
+fn the_header_lists_every_mount_with_its_mode() {
+    let root = scratch("header", &["notes", "reference"]);
+    let m = mounts::collect(&[root.join("notes")], &[root.join("reference")]).unwrap();
+    let session = Session::new("permissive", "interactive", Path::new("/ws"), "ro", &m, &[]);
+
+    let header = session.header();
+    assert!(
+        header.contains("mounts=/mnt/notes:rw,/mnt/reference:ro"),
+        "{header}"
+    );
+    assert!(header.contains("workspace=ro"), "{header}");
+    assert!(header.contains("claude_args=none"), "{header}");
+}

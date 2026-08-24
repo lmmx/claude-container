@@ -1,0 +1,31 @@
+[package]
+name = "claude-container"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+description = "Run Claude Code in a rootless Podman container with a default-deny egress boundary"
+license = "MIT"
+repository = "https://github.com/lmmx/claude-container"
+
+[lib]
+name = "claude_container"
+path = "src/lib.rs"
+
+[[bin]]
+name = "claude-container"
+path = "src/main.rs"
+
+# usage-rs is the only dependency. Everything else is std, deliberately: this binary
+# spawns podman and writes YAML, and a container runner that drags a dependency tree
+# behind it is arguing against its own premise.
+[dependencies]
+usage = { package = "usage-rs", version = "6" }
+
+[dev-dependencies]
+# The tests render failures with the same function `parse()` uses.
+usage = { package = "usage-rs", version = "6" }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

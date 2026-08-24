@@ -2,6 +2,10 @@
 
 Run Claude Code in a rootless Podman container with a default-deny egress boundary.
 
+A single Rust binary, built on [usage](https://usage.jdx.dev) for its command line. It
+depends on nothing else: a program whose job is to keep an agent inside a box is a poor
+place to start pulling in a dependency tree.
+
 Fork of [sethjensen1/claude-container](https://github.com/sethjensen1/claude-container),
 itself derived from Anthropic's reference devcontainer. This fork adds the network half:
 the workspace has no route to the internet, and reaches Anthropic through a sibling
@@ -38,7 +42,19 @@ The setup stays rootless.
 - Podman 5.x
 - `podman-compose` (`pip install podman-compose`) — the Docker Compose provider does not
   support `--in-pod`
+- Rust 1.91+ to build
 - Python 3 on the host, for the verification step only
+
+## Install
+
+```shell
+cargo install --path .
+```
+
+The compose stack, the Dockerfiles and `verify-egress.sh` are compiled into the binary
+and written to `~/.cache/claude-container/assets` on each run, so the installed
+`claude-container` needs nothing beside it. Point `CLAUDE_CONTAINER_DIR` at a checkout's
+`assets/` to use those files instead while changing them.
 
 ## First run
 
@@ -46,18 +62,22 @@ Prove that Podman honours `internal: true` before anything else. If this fails, 
 control downstream is decoration:
 
 ```shell
-./precondition.sh
+claude-container --precondition
 ```
 
 Then:
 
 ```shell
-./claude-container ~/some/project
+claude-container ~/some/project
 ```
 
 Log in with the code-paste flow — there is no browser in the container. Once logged in,
-comment out the two `anthropic_auth` lines in `squid.conf` so the allowlist is one
-hostname.
+comment out the two `anthropic_auth` lines in `~/.config/claude-container/squid.conf` so
+the allowlist is one hostname.
+
+That file is seeded from the built-in default on first run and never overwritten, and it
+is mounted into the gateway rather than baked into its image — so an edit takes effect on
+the next run, with no rebuild.
 
 ## Modes
 
@@ -119,9 +139,10 @@ rejected rather than silently shadowing each other.
 ## Claude Code flags
 
 The runner recognises a subset of Claude Code's flags and passes them through:
-`-p/--print`, `-c/--continue`, `-r/--resume [ID]`, `--fork-session`, `--model`,
+`-p/--print`, `-c/--continue`, `-r/--resume[=ID]`, `--fork-session`, `--model`,
 `--effort`, `--append-system-prompt`, `--output-format`, `--json-schema`, `--debug`,
-`--cloud`, `--teleport`, `--rc`. Run `claude-container --help` for the accepted values.
+`--cloud`, `--teleport`, `--rc`. Run `claude-container --help` for the accepted values,
+which are checked here: `--effort bogus` is refused before a container starts.
 
 Anything else reaches claude verbatim after `--`:
 
@@ -129,8 +150,17 @@ Anything else reaches claude verbatim after `--`:
 claude-container ~/repo -- --max-turns 3 --verbose
 ```
 
-Unknown flags before `--` are now an error. They used to be silently swallowed and
-treated as the directory.
+Everything after `--` is literal, including flags this program also defines — `-- --ro
+/etc` sends `--ro /etc` to claude rather than mounting anything.
+
+Unknown flags before `--` are an error. They used to be silently swallowed and treated as
+the directory.
+
+`--resume` takes its id with `=`. A session id and a directory are both bare words, so
+`-r abc123 ~/repo` cannot be told apart from `-r ~/repo` without asking the filesystem
+whether `abc123` happens to exist — which the shell version did, making the parse depend
+on the machine it ran on. `-r=abc123 ~/repo` resumes that session; `-r ~/repo` opens the
+picker.
 
 `--cloud`, `--teleport` and `--rc` need `claude.ai`, which the restricted allowlist drops
 once you comment out the `anthropic_auth` lines after login; the runner warns when you
@@ -166,12 +196,17 @@ It also probes each mount for writability and lists any secret-shaped files unde
 `/workspace` and `/mnt`. Both are reported rather than scored: a writable mount and a
 mounted `.env` may well be what you asked for. The point is that you see them.
 
+That covers the boundary. The runner's own decisions — how the argument line splits,
+which directories become mounts, what the generated compose layer says, what the log
+header records — are covered by `cargo test`, which needs no podman.
+
 ## Egress log
 
 Every gateway session is appended to
 `${XDG_STATE_HOME:-~/.local/state}/claude-container/egress.log`, with a header recording
 the egress mode, whether the run was headless, and the working directory. Override with
-`CLAUDE_EGRESS_LOG`.
+`CLAUDE_EGRESS_LOG`. Header timestamps are UTC, where the shell version used local time
+with an offset.
 
 Hosts reached, across all sessions:
 
@@ -185,19 +220,30 @@ Squid logs denied requests too, so check the status field to separate *reached f
 
 ## Files
 
+The runner is a Rust binary. `src/` is the program; `assets/` is what it embeds and
+writes out at run time.
+
 | File | Purpose |
 | --- | --- |
-| `claude-container` | Runner. Assembles the compose stack per mode. |
-| `compose.yml` | Base: build, mounts, workspace, entrypoint, hardening. |
-| `compose.locked.yml` | Adds the internal network, the gateway, proxy env vars. |
-| `compose.permissive.yml` | Swaps the gateway's allowlist for permit-all. |
-| `compose.headless.yml` | Drops the TTY. |
-| `Dockerfile.claude` | Workspace image. Node 20, non-root, latest Claude Code. |
-| `Dockerfile.proxy` | Gateway image. Alpine, pinned Squid. |
-| `squid.conf` | Allowlist. |
-| `squid.permissive.conf` | Permit-all, for measurement. |
-| `precondition.sh` | Proves `internal: true` is honoured. Run first. |
-| `verify-egress.sh` | Tests the allowlist and the route separately. |
+| `src/cli.rs` | The flag surface, as a `usage-rs` derive. |
+| `src/mounts.rs` | Extra directories: resolution, basename collisions, modes. |
+| `src/compose.rs` | Which compose layers apply, and the generated one. |
+| `src/podman.rs` | Running podman, and the Ctrl-C handling around it. |
+| `src/egress.rs` | The log header, the proxy's logs, teardown. |
+| `src/host.rs` | SELinux, cgroup delegation, XDG paths. |
+| `src/assets.rs` | Embedding the stack below, and writing it out. |
+| `src/precondition.rs` | `--precondition`: proves `internal: true` is honoured. |
+| `assets/compose.yml` | Base: build, mounts, workspace, entrypoint, hardening. |
+| `assets/compose.locked.yml` | Adds the internal network, the gateway, proxy env vars. |
+| `assets/compose.headless.yml` | Drops the TTY. |
+| `assets/Dockerfile.claude` | Workspace image. Node 20, non-root, latest Claude Code. |
+| `assets/Dockerfile.proxy` | Gateway image. Alpine, pinned Squid. |
+| `assets/squid.conf` | Default allowlist, seeded into `~/.config/claude-container/`. |
+| `assets/squid.permissive.conf` | Permit-all, for measurement. |
+| `assets/verify-egress.sh` | Tests the allowlist and the route separately. |
+
+There is no `compose.permissive.yml` any more: the gateway mounts whichever allowlist the
+mode selects, so swapping it needs no extra layer.
 
 Config is kept out of your host Claude install: `~/.claude-container.json` and
 `~/.claude-container/` are mounted where the container expects `~/.claude.json` and
@@ -215,10 +261,15 @@ Config is kept out of your host Claude install: `~/.claude-container.json` and
   threat model. Mounting `~/code` read-only puts every `.env`, `.npmrc` and stray key
   under it in scope, and with `-n` that is a live path out. Mount the specific repo,
   never the parent. `verify-egress` scans the mounted trees for secret-shaped filenames.
-- **Concurrent sessions share one compose project.** The project name is derived from the
-  runner's own directory, so two sessions at once share a gateway: the first to exit tears
+- **Concurrent sessions share one compose project.** The project name is the constant
+  `claude-container`, so two sessions at once share a gateway: the first to exit tears
   down the other's proxy and attributes its traffic to the wrong session in the log. Fix
-  is a per-invocation project name; not done yet.
+  is a per-invocation project name, which costs an image rebuild per project; not done
+  yet.
+- **Only `SIGINT` is handled.** The runner ignores it so that Ctrl-C reaches Claude Code
+  and the gateway is still torn down and logged afterwards, which is what the shell
+  version got from its `INT` trap. A `SIGTERM` or `SIGKILL` to the runner still leaves the
+  proxy running.
 
 ## Hardening
 
@@ -236,7 +287,7 @@ memory controller. The runner probes for that and warns instead of failing.
 Pinned deliberately, since unpinned installs are the thing a container is meant to
 contain:
 
-- `squid=6.9-r0` in `Dockerfile.proxy` (verify against your Alpine tag with
+- `squid=6.9-r0` in `assets/Dockerfile.proxy` (verify against your Alpine tag with
   `apk policy squid`)
-- `CLAUDE_CODE_VERSION` in `Dockerfile.claude` is the exception, which is left as latest
+- `CLAUDE_CODE_VERSION` in `assets/Dockerfile.claude` is the exception, which is left as latest
   as we accept Claude Code itself as trusted, and isolate it in the container.
