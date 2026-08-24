@@ -39,6 +39,11 @@ RUN mkdir -p /workspace /home/node/.claude \
 
 WORKDIR /workspace
 
+# Strip setuid/setgid bits. Inert under the compose file's cap_drop: [ALL] and
+# no-new-privileges, but a latent escalation path if that posture is ever relaxed.
+# Nothing here needs su, mount or passwd.
+RUN find / -xdev -perm /6000 -type f -exec chmod ug-s {} + 2>/dev/null || true
+
 # Set up non-root user
 USER node
 
@@ -51,4 +56,6 @@ ENV PATH=$PATH:/usr/local/share/npm-global/bin
 # Install Claude
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}
 
+# Overridden by `entrypoint:` in compose.yml, which also resets CMD to empty.
+# Retained as a sane default for a bare `podman run` against this image.
 CMD ["claude", "--dangerously-skip-permissions"]

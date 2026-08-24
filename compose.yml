@@ -7,6 +7,18 @@ services:
     stdin_open: true
     tty: true
     userns_mode: keep-id:uid=1000,gid=1000
+    # Set here rather than in the Dockerfile's CMD so that every mode inherits one
+    # command line. Args after the service name on `podman compose run` become the
+    # command and land as trailing arguments to this.
+    entrypoint: ["claude", "--dangerously-skip-permissions"]
+    # Nothing in the workspace runs as root, so there is nothing for a capability to
+    # grant. Memory limits are not here: rootless podman errors out rather than
+    # ignoring them when the memory controller is not delegated, so the runner probes
+    # for that and emits them into a generated override instead.
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 2048
     #profiles:
     # Check this
     #- auth-workspace

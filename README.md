@@ -82,6 +82,64 @@ network mode.
 claude-container -p 'Count the files in this directory, excluding .git. Reply with only the number.' ~/repo
 ```
 
+## Directories
+
+The first directory is the workspace. Further directories are mounted alongside it, and
+each one can be writable or not, in a single invocation.
+
+| Argument | Mount | Mode |
+| --- | --- | --- |
+| first positional | `/workspace` | rw — also the compose build context |
+| further positionals | `/mnt/<name>` | rw |
+| `--ro DIR` (repeatable) | `/mnt/<name>` | ro |
+| `--ro-workspace` | `/workspace` | ro |
+
+```shell
+# read one tree, write another
+claude-container --ro ~/reference ~/notes -p 'Read /mnt/reference, write findings to /workspace/out.md'
+
+# an analysis run that provably cannot modify anything
+claude-container --ro-workspace -p 'Summarise the architecture of this repo' ~/repo
+```
+
+**Read-only is a property of the mount, not of your files.** The kernel enforces it at
+the VFS layer in the container's mount namespace: writes return `EROFS`. Host
+permissions, ownership and mtimes are untouched, and your editor keeps writing to that
+directory while the container runs.
+
+Two layers are involved and both are needed. `:ro` is the kernel boundary, and holds
+against anything the agent spawns. `--add-dir` — which the runner passes for every extra
+mount — is the agent-level permission, and without it Claude Code will not look outside
+its working directory, so the mount would be invisible. `--add-dir` is advisory and
+in-process; `:ro` is not. Neither substitutes for the other.
+
+Extra mounts land at `/mnt/<basename>`, so two directories with the same basename are
+rejected rather than silently shadowing each other.
+
+## Claude Code flags
+
+The runner recognises a subset of Claude Code's flags and passes them through:
+`-p/--print`, `-c/--continue`, `-r/--resume [ID]`, `--fork-session`, `--model`,
+`--effort`, `--append-system-prompt`, `--output-format`, `--json-schema`, `--debug`,
+`--cloud`, `--teleport`, `--rc`. Run `claude-container --help` for the accepted values.
+
+Anything else reaches claude verbatim after `--`:
+
+```shell
+claude-container ~/repo -- --max-turns 3 --verbose
+```
+
+Unknown flags before `--` are now an error. They used to be silently swallowed and
+treated as the directory.
+
+`--cloud`, `--teleport` and `--rc` need `claude.ai`, which the restricted allowlist drops
+once you comment out the `anthropic_auth` lines after login; the runner warns when you
+combine them. `--rc` may also want inbound connectivity, which `internal: true` forbids
+by construction.
+
+`-n` is the container's, not Claude's — Claude Code uses `-n` for `--name`. Use
+`-- --name foo` for that.
+
 ## Verifying
 
 The setup starting is not evidence that it works. Start a listener on the host:
@@ -103,6 +161,10 @@ allowlist with a route to the internet is not a boundary.
 In `-n` mode the "gateway denies X" rows are expected to fail. That is the point — the
 same script, opposite expectations, confirms it measures the gateway rather than
 assuming it.
+
+It also probes each mount for writability and lists any secret-shaped files under
+`/workspace` and `/mnt`. Both are reported rather than scored: a writable mount and a
+mounted `.env` may well be what you asked for. The point is that you see them.
 
 ## Egress log
 
@@ -126,11 +188,11 @@ Squid logs denied requests too, so check the status field to separate *reached f
 | File | Purpose |
 | --- | --- |
 | `claude-container` | Runner. Assembles the compose stack per mode. |
-| `compose.yml` | Base: build, mounts, workspace. |
+| `compose.yml` | Base: build, mounts, workspace, entrypoint, hardening. |
 | `compose.locked.yml` | Adds the internal network, the gateway, proxy env vars. |
 | `compose.permissive.yml` | Swaps the gateway's allowlist for permit-all. |
-| `compose.headless.yml` | Drops the TTY, swaps the entrypoint for `claude -p`. |
-| `Dockerfile.claude` | Workspace image. Node 20, non-root, pinned Claude Code. |
+| `compose.headless.yml` | Drops the TTY. |
+| `Dockerfile.claude` | Workspace image. Node 20, non-root, latest Claude Code. |
 | `Dockerfile.proxy` | Gateway image. Alpine, pinned Squid. |
 | `squid.conf` | Allowlist. |
 | `squid.permissive.conf` | Permit-all, for measurement. |
@@ -149,13 +211,32 @@ Config is kept out of your host Claude install: `~/.claude-container.json` and
 - **The config mount is writable and survives `--rm`.** `settings.json` can hold hooks,
   which are shell commands. The container is not disposable while that mount is writable.
 - **`keep-id`** means a container escape lands as your own user rather than a subuid.
-- No capability drops, no `no-new-privileges`, no pids or memory limits.
+- **A read-only mount stops writes, not reads.** Reads are the exfiltration half of the
+  threat model. Mounting `~/code` read-only puts every `.env`, `.npmrc` and stray key
+  under it in scope, and with `-n` that is a live path out. Mount the specific repo,
+  never the parent. `verify-egress` scans the mounted trees for secret-shaped filenames.
+- **Concurrent sessions share one compose project.** The project name is derived from the
+  runner's own directory, so two sessions at once share a gateway: the first to exit tears
+  down the other's proxy and attributes its traffic to the wrong session in the log. Fix
+  is a per-invocation project name; not done yet.
+
+## Hardening
+
+The workspace container runs with `cap_drop: [ALL]`, `no-new-privileges`, `pids_limit:
+2048`, and a memory cap (`CLAUDE_CONTAINER_MEM`, default 4g, `none` to disable). Setuid
+and setgid bits are stripped from the image at build time — inert under `cap_drop: ALL`,
+but a latent escalation path if that posture is ever relaxed.
+
+Memory limits are applied by the runner rather than declared in `compose.yml`, because
+rootless podman errors out rather than ignoring them when the host has not delegated the
+memory controller. The runner probes for that and warns instead of failing.
 
 ## Versions
 
 Pinned deliberately, since unpinned installs are the thing a container is meant to
 contain:
 
-- `CLAUDE_CODE_VERSION` in `Dockerfile.claude`
 - `squid=6.9-r0` in `Dockerfile.proxy` (verify against your Alpine tag with
   `apk policy squid`)
+- `CLAUDE_CODE_VERSION` in `Dockerfile.claude` is the exception, which is left as latest
+  as we accept Claude Code itself as trusted, and isolate it in the container.
