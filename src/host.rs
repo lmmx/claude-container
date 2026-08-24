@@ -122,6 +122,48 @@ impl HostConfig {
     }
 }
 
+/// The host `~/.gitconfig`, if there is one to mount.
+///
+/// Returns `None` rather than a missing path on purpose: podman creates a *directory* at
+/// a bind-mount source that does not exist, which would leave the user with a
+/// `~/.gitconfig` directory that git then refuses to read.
+pub fn gitconfig() -> Option<PathBuf> {
+    let p = env_path("GIT_CONFIG_GLOBAL").unwrap_or_else(|| home().join(".gitconfig"));
+    p.is_file().then_some(p)
+}
+
+/// Credential-shaped content in a gitconfig that is about to cross the boundary.
+///
+/// Mounting a gitconfig read-only is normally just an identity. It is not always: a
+/// `url.*.insteadOf` rewrite can carry a token inline, and a credential helper names
+/// where more of them live. Neither is a reason to refuse the mount -- it is the user's
+/// file and their call -- but it is a reason to say so out loud.
+pub fn gitconfig_credential_warnings(conf: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (n, line) in conf.lines().enumerate() {
+        let l = line.trim();
+        if l.starts_with('#') || l.starts_with(';') {
+            continue;
+        }
+        let lower = l.to_lowercase();
+        if lower.contains("helper") && lower.contains('=') {
+            out.push(format!("line {}: a credential helper is configured", n + 1));
+        }
+        // A token embedded in a rewrite rule: https://x-access-token:ghp_...@github.com/
+        if lower.contains("://") && l.contains('@') && l.contains(':') {
+            if let Some(auth) = l.split("://").nth(1).and_then(|r| r.split('@').next()) {
+                if auth.contains(':') && !auth.contains('/') {
+                    out.push(format!(
+                        "line {}: a URL appears to embed credentials",
+                        n + 1
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// `$XDG_STATE_HOME/claude-container`, defaulting to `~/.local/state/...`.
 pub fn state_dir() -> PathBuf {
     env_path("XDG_STATE_HOME")

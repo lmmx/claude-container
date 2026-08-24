@@ -98,6 +98,14 @@ pub fn teardown(env: &Env, files: &[PathBuf], session: &Session) {
         .status();
 }
 
+/// The proxy's log so far, for a caller that wants to read it rather than file it.
+pub fn proxy_logs(env: &Env) -> String {
+    match proxy_container(env) {
+        Some(cid) => podman::quiet(env, &["logs", &cid]).unwrap_or_default(),
+        None => String::new(),
+    }
+}
+
 fn proxy_container(env: &Env) -> Option<String> {
     let out = podman::quiet(
         env,

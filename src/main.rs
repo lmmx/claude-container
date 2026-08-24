@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use claude_container::{assets, cli, compose, egress, host, mounts, podman, precondition};
+use claude_container::{assets, cli, compose, egress, host, mounts, podman, precondition, probe};
 
 use assets::Assets;
 use host::fail;
@@ -62,10 +62,13 @@ fn main() -> ExitCode {
 
     let mounts = mounts::collect(&args.extra, &args.ro).unwrap_or_else(|e| fail(e));
     let selinux = host::selinux_opt();
+    let gitconfig = resolve_gitconfig(args.git);
 
+    // A probe answers "what did this reach", which is only meaningful when nothing is
+    // filtered and the run cannot block on a terminal.
     let gateway = !args.no_gateway;
-    let allowlist = !args.unrestricted_network;
-    let headless = args.print.is_some();
+    let allowlist = !args.unrestricted_network && !args.probe;
+    let headless = args.print.is_some() || args.probe;
 
     let egress_mode = if !gateway {
         "none"
@@ -78,6 +81,21 @@ fn main() -> ExitCode {
     };
     if !gateway {
         println!("WARNING: EGRESS: UNOBSERVED (no gateway, nothing logged)");
+    }
+    if args.probe {
+        println!(
+            "MODE: PROBE (permissive egress, {}s deadline)",
+            args.probe_timeout
+        );
+    }
+
+    assets.warn_if_fragment_unreachable(&args.allow);
+    let allow_fragment = assets.write_allow_fragment(&args.allow);
+    if !args.allow.is_empty() {
+        println!(
+            "ALLOW: {} (in addition to api.anthropic.com)",
+            args.allow.join(", ")
+        );
     }
 
     let remote = args.remote_flags();
@@ -100,6 +118,7 @@ fn main() -> ExitCode {
             mounts: &mounts,
             selinux,
             mem_limit: compose::enforceable_mem_limit(mem_limit().as_deref()),
+            gitconfig: gitconfig.as_deref(),
         },
     );
 
@@ -109,6 +128,7 @@ fn main() -> ExitCode {
         host_json: hostcfg.json.display().to_string(),
         host_dir: hostcfg.dir.display().to_string(),
         squid_conf: assets.squid_conf_for(allowlist).display().to_string(),
+        squid_allow: allow_fragment.display().to_string(),
     };
 
     let claude_args = claude_command_line(&args, &mounts);
@@ -129,7 +149,21 @@ fn main() -> ExitCode {
         println!("MODE: HEADLESS");
     }
 
-    let status = run_claude(&env, &plan.files, args.build, &claude_args);
+    let status = if args.probe {
+        run_probe(
+            &env,
+            &plan.files,
+            args.build,
+            &claude_args,
+            args.probe_timeout,
+        )
+    } else {
+        run_claude(&env, &plan.files, args.build, &claude_args)
+    };
+
+    if args.probe {
+        print!("{}", probe::report(&egress::proxy_logs(&env)));
+    }
 
     if gateway {
         egress::teardown(&env, &plan.files, &session);
@@ -155,6 +189,69 @@ fn claude_command_line(args: &cli::Args, mounts: &[mounts::Mount]) -> Vec<String
     v
 }
 
+/// The gitconfig to mount, with a word about anything in it that is not just an identity.
+fn resolve_gitconfig(want: bool) -> Option<PathBuf> {
+    if !want {
+        return None;
+    }
+    let Some(path) = host::gitconfig() else {
+        eprintln!("WARNING: --git was given but no ~/.gitconfig exists; commits in the");
+        eprintln!("         container will still fail for want of an identity");
+        return None;
+    };
+    if let Ok(conf) = std::fs::read_to_string(&path) {
+        let warnings = host::gitconfig_credential_warnings(&conf);
+        if !warnings.is_empty() {
+            eprintln!("WARNING: {} is more than an identity:", path.display());
+            for w in &warnings {
+                eprintln!("           {w}");
+            }
+            eprintln!("         It is mounted read-only, but the agent can read it.");
+        }
+    }
+    println!("GIT: mounting {} read-only", path.display());
+    Some(path)
+}
+
+/// Run under a deadline, so a command that blocks still yields a report.
+fn run_probe(
+    env: &podman::Env,
+    files: &[PathBuf],
+    build: bool,
+    claude_args: &[String],
+    timeout_secs: u64,
+) -> Option<i32> {
+    let mut cmd = podman::compose(env, files, &compose_run_args(build, claude_args));
+    match cmd.spawn() {
+        Ok(mut child) => {
+            let r =
+                podman::wait_with_timeout(&mut child, std::time::Duration::from_secs(timeout_secs));
+            if r.is_none() {
+                eprintln!("\nprobe: stopped after {timeout_secs}s");
+            }
+            r
+        }
+        Err(e) => {
+            eprintln!("ERROR: could not run podman: {e}");
+            None
+        }
+    }
+}
+
+/// The `podman compose ... run` argument list shared by both run paths.
+fn compose_run_args(build: bool, claude_args: &[String]) -> Vec<String> {
+    let mut a: Vec<String> = ["--in-pod", "false", "run", "--rm"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if build {
+        a.push("--build".into());
+    }
+    a.push("claude-auth-workspace".into());
+    a.extend(claude_args.iter().cloned());
+    a
+}
+
 /// Start the gateway first; `run` does not reliably honour `depends_on`.
 fn start_gateway(env: &podman::Env, files: &[PathBuf], build: bool) {
     let mut a: Vec<&str> = vec!["--in-pod", "false", "up", "-d"];
@@ -176,17 +273,7 @@ fn run_claude(
     build: bool,
     claude_args: &[String],
 ) -> Option<i32> {
-    let mut a: Vec<String> = ["--in-pod", "false", "run", "--rm"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    if build {
-        a.push("--build".into());
-    }
-    a.push("claude-auth-workspace".into());
-    a.extend(claude_args.iter().cloned());
-
-    match podman::compose(env, files, &a).status() {
+    match podman::compose(env, files, &compose_run_args(build, claude_args)).status() {
         Ok(s) => s.code().or(Some(1)),
         Err(e) => {
             eprintln!("ERROR: could not run podman: {e}");

@@ -73,7 +73,8 @@ claude-container ~/some/project
 
 Log in with the code-paste flow — there is no browser in the container. Once logged in,
 comment out the two `anthropic_auth` lines in `~/.config/claude-container/squid.conf` so
-the allowlist is one hostname.
+the allowlist is one hostname. From then on, reach those hosts deliberately and per run
+with `--allow anthropic-auth` rather than leaving them open.
 
 That file is seeded from the built-in default on first run and never overwritten, and it
 is mounted into the gateway rather than baked into its image — so an edit takes effect on
@@ -101,6 +102,75 @@ network mode.
 ```shell
 claude-container -p 'Count the files in this directory, excluding .git. Reply with only the number.' ~/repo
 ```
+
+## Opening hosts
+
+`api.anthropic.com` is always permitted. Everything else is an opt-in group:
+
+| Group | Opens | For |
+| --- | --- | --- |
+| `anthropic-auth` | `.claude.ai`, `.claude.com`, `console.anthropic.com` | login, cloud sessions, `--teleport`, `--rc` |
+| `github` | `.github.com`, `.githubusercontent.com` | clone, fetch, push, the API, releases |
+| `npm` | `.npmjs.org`, `.npmjs.com` | installing packages in the workspace |
+| `telemetry` | `.statsig.com`, `statsig.anthropic.com`, `.sentry.io` | what the container otherwise disables |
+
+```shell
+claude-container --allow github --allow npm ~/repo
+```
+
+The `github`, `npm` and `telemetry` sets are Anthropic's own devcontainer allowlist
+(`.devcontainer/init-firewall.sh` in `anthropics/claude-code`), which is the nearest thing
+to an authoritative answer for what Claude Code reaches for.
+
+Groups are compiled into a fragment that your `squid.conf` includes, so your file stays
+yours and is never rewritten. A `squid.conf` seeded before this feature existed has no
+`include` line; the runner detects that and prints the line to add rather than silently
+opening nothing.
+
+**A group permits a destination, not an operation.** Squid relays a CONNECT tunnel
+opaquely, so `--allow github` permits pushes and gist creation exactly as much as it
+permits clones. See [Known limits](#known-limits).
+
+## Git
+
+`--git` mounts `~/.gitconfig` read-only, which is what `git commit` needs and all it
+needs — committing is offline. Network git is a separate decision: add `--allow github`.
+
+```shell
+claude-container --git ~/repo                     # commit locally, no network
+claude-container --git --allow github ~/repo      # and clone/fetch/push
+```
+
+The mount is read-only, but read access is the point: if your gitconfig carries a
+credential helper or a URL with an embedded token, the agent can read it. The runner says
+so before it starts. It is your file and your call, but it should be a call rather than a
+surprise.
+
+## Probing
+
+When something fails, three causes look identical from the terminal: a host that was
+denied, a host that was allowed where the failure was elsewhere, and traffic that never
+reached the proxy at all. `--probe` distinguishes them in one command.
+
+```shell
+claude-container --probe --teleport=SESSION_ID ~/repo
+```
+
+It forces permissive egress and headless mode, runs under a deadline
+(`--probe-timeout`, default 60s), tears down, and digests the proxy log:
+
+```
+  HOST                                      ALLOWED   DENIED
+  api.anthropic.com                               1        0
+  claude.ai                                       1        0
+
+  verdict: ALL REQUESTS PERMITTED
+```
+
+The verdict that matters most is `NO PROXY TRAFFIC`. It means the client never used the
+gateway, so no allowlist change can help — a client ignoring `HTTPS_PROXY`, or a transport
+the proxy cannot carry, or an inbound connection that `internal: true` forbids by
+construction.
 
 ## Directories
 
@@ -162,10 +232,15 @@ whether `abc123` happens to exist — which the shell version did, making the pa
 on the machine it ran on. `-r=abc123 ~/repo` resumes that session; `-r ~/repo` opens the
 picker.
 
-`--cloud`, `--teleport` and `--rc` need `claude.ai`, which the restricted allowlist drops
-once you comment out the `anthropic_auth` lines after login; the runner warns when you
-combine them. `--rc` may also want inbound connectivity, which `internal: true` forbids
-by construction.
+`--cloud`, `--teleport` and `--rc` need `claude.ai`: pass `--allow anthropic-auth`. The
+runner warns when you combine them with the restricted allowlist. `--rc` may also want
+inbound connectivity, which `internal: true` forbids by construction.
+
+`--teleport` takes a session id with `=`, as `--resume` does: Claude Code documents it as
+`claude --teleport <session id>`. It also checks preconditions before doing anything — a
+dirty git tree, a session that does not exist, a checkout pointing at a different repo —
+so a teleport that fails is not necessarily a network problem. Pair it with `--git`, and
+use `--probe` to tell the cases apart.
 
 `-n` is the container's, not Claude's — Claude Code uses `-n` for `--name`. Use
 `-- --name foo` for that.
@@ -232,6 +307,8 @@ writes out at run time.
 | `src/egress.rs` | The log header, the proxy's logs, teardown. |
 | `src/host.rs` | SELinux, cgroup delegation, XDG paths. |
 | `src/assets.rs` | Embedding the stack below, and writing it out. |
+| `src/allow.rs` | Named host groups and the squid fragment they compile to. |
+| `src/probe.rs` | Reading the proxy log back as a verdict. |
 | `src/precondition.rs` | `--precondition`: proves `internal: true` is honoured. |
 | `assets/compose.yml` | Base: build, mounts, workspace, entrypoint, hardening. |
 | `assets/compose.locked.yml` | Adds the internal network, the gateway, proxy env vars. |
@@ -261,6 +338,13 @@ Config is kept out of your host Claude install: `~/.claude-container.json` and
   threat model. Mounting `~/code` read-only puts every `.env`, `.npmrc` and stray key
   under it in scope, and with `-n` that is a live path out. Mount the specific repo,
   never the parent. `verify-egress` scans the mounted trees for secret-shaped filenames.
+- **An opened group is opened for everything.** `--allow github` permits a TLS tunnel to
+  GitHub; squid cannot see whether what flows through it is `git fetch`, `git push`, or an
+  API call creating a public gist. Operation-level control needs a credential-holding
+  sidecar that terminates TLS itself, which this does not yet have.
+- **`--git` exposes the file, not just the identity.** The mount is read-only, so the
+  agent cannot change your gitconfig — but it can read it, including any credential helper
+  or embedded token. The runner warns; it does not refuse.
 - **Concurrent sessions share one compose project.** The project name is the constant
   `claude-container`, so two sessions at once share a gateway: the first to exit tears
   down the other's proxy and attributes its traffic to the wrong session in the log. Fix

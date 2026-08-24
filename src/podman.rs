@@ -66,6 +66,7 @@ pub struct Env {
     pub host_json: String,
     pub host_dir: String,
     pub squid_conf: String,
+    pub squid_allow: String,
 }
 
 fn base(env: &Env) -> Command {
@@ -76,7 +77,8 @@ fn base(env: &Env) -> Command {
         .env("CLAUDE_CONTAINER_DIR", &env.container_dir)
         .env("CLAUDE_HOST_JSON", &env.host_json)
         .env("CLAUDE_HOST_DIR", &env.host_dir)
-        .env("CLAUDE_SQUID_CONF", &env.squid_conf);
+        .env("CLAUDE_SQUID_CONF", &env.squid_conf)
+        .env("CLAUDE_SQUID_ALLOW", &env.squid_allow);
     apply_child_signals(&mut c);
     c
 }
@@ -106,6 +108,32 @@ pub fn compose(env: &Env, files: &[impl AsRef<Path>], args: &[impl AsRef<OsStr>]
         c.arg(a.as_ref());
     }
     c
+}
+
+/// Wait for a child, killing it if it outstays a deadline.
+///
+/// `std` has no timed wait, and the probe needs one: an attempt that hangs waiting on
+/// input is exactly the kind of failure it exists to characterise, and it should still
+/// produce a report. Polling is fine at this granularity -- the alternative is a signal
+/// handler for one bounded wait.
+pub fn wait_with_timeout(
+    child: &mut std::process::Child,
+    timeout: std::time::Duration,
+) -> Option<i32> {
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code().or(Some(1)),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        if start.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 /// A plain `podman` call whose output is captured rather than shown.

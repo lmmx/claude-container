@@ -9,6 +9,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use claude_container::allow;
 use claude_container::cli::Args;
 use claude_container::compose::{self, PlanInput};
 use claude_container::egress::Session;
@@ -256,6 +257,7 @@ fn plan_input<'a>(
         mounts,
         selinux: "",
         mem_limit: mem,
+        gitconfig: None,
     }
 }
 
@@ -336,4 +338,118 @@ fn the_header_lists_every_mount_with_its_mode() {
     );
     assert!(header.contains("workspace=ro"), "{header}");
     assert!(header.contains("claude_args=none"), "{header}");
+}
+
+// ---- teleport: the id has to be reachable ----
+
+#[test]
+fn teleport_forwards_its_session_id() {
+    let a = parse(&["--teleport=abc123", "/ws"]);
+    assert_eq!(a.teleport, Some(Some("abc123".into())));
+    assert_eq!(a.claude_args(), vec!["--teleport", "abc123"]);
+}
+
+#[test]
+fn a_bare_teleport_still_forwards_the_flag_alone() {
+    let a = parse(&["--teleport", "/ws"]);
+    assert_eq!(a.teleport, Some(None));
+    assert_eq!(a.claude_args(), vec!["--teleport"]);
+    assert_eq!(a.dir, Some(PathBuf::from("/ws")));
+}
+
+#[test]
+fn teleport_is_still_reported_as_a_remote_surface() {
+    assert_eq!(
+        parse(&["--teleport=x", "/ws"]).remote_flags(),
+        vec!["--teleport"]
+    );
+    assert!(parse(&["/ws"]).remote_flags().is_empty());
+}
+
+// ---- allow groups ----
+
+#[test]
+fn allow_groups_accumulate_and_are_validated() {
+    let a = parse(&["--allow", "github", "--allow", "npm", "/ws"]);
+    assert_eq!(a.allow, vec!["github", "npm"]);
+
+    let e = parse_err(&["--allow", "everything", "/ws"]);
+    assert!(e.contains("everything"), "{e}");
+}
+
+#[test]
+fn every_advertised_group_actually_exists() {
+    // The choices list in the CLI and the table in allow.rs must not drift apart.
+    for name in ["anthropic-auth", "github", "npm", "telemetry"] {
+        assert!(
+            allow::find(name).is_some(),
+            "{name} is offered but not defined"
+        );
+    }
+    assert_eq!(allow::names().len(), 4);
+}
+
+// ---- git ----
+
+#[test]
+fn the_gitconfig_mount_is_read_only() {
+    let ws = PathBuf::from("/ws");
+    let gc = PathBuf::from("/home/me/.gitconfig");
+    let mut input = plan_input(&ws, &[], false, None);
+    input.gitconfig = Some(&gc);
+
+    let yaml = compose::override_yaml(&input).unwrap();
+    assert!(
+        yaml.contains("      - /home/me/.gitconfig:/home/node/.gitconfig:ro\n"),
+        "{yaml}"
+    );
+}
+
+#[test]
+fn a_gitconfig_carrying_only_an_identity_raises_nothing() {
+    let conf = "[user]\n\tname = Someone\n\temail = someone@example.com\n";
+    assert!(claude_container::host::gitconfig_credential_warnings(conf).is_empty());
+}
+
+#[test]
+fn a_gitconfig_carrying_credentials_is_called_out() {
+    let helper = "[credential]\n\thelper = store\n";
+    assert_eq!(
+        claude_container::host::gitconfig_credential_warnings(helper).len(),
+        1
+    );
+
+    let token = "[url \"https://x-access-token:ghp_secret@github.com/\"]\n\tinsteadOf = https://github.com/\n";
+    assert!(!claude_container::host::gitconfig_credential_warnings(token).is_empty());
+}
+
+// ---- probe ----
+
+#[test]
+fn probe_forces_permissive_and_headless_without_a_prompt() {
+    let a = parse(&["--probe", "/ws"]);
+    assert!(a.probe);
+    assert!(a.print.is_none());
+    assert_eq!(a.probe_timeout, 60);
+}
+
+#[test]
+fn probe_takes_a_deadline() {
+    assert_eq!(
+        parse(&["--probe", "--probe-timeout", "5", "/ws"]).probe_timeout,
+        5
+    );
+}
+
+#[test]
+fn a_deadline_without_a_probe_is_refused() {
+    let e = parse_err(&["--probe-timeout", "5", "/ws"]);
+    assert!(e.contains("--probe"), "{e}");
+}
+
+#[test]
+fn probing_without_a_gateway_is_refused() {
+    // There would be nothing to observe.
+    let e = parse_err(&["--probe", "--no-gateway", "/ws"]);
+    assert!(e.contains("no-gateway") || e.contains("probe"), "{e}");
 }

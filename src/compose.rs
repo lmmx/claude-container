@@ -51,6 +51,8 @@ pub struct PlanInput<'a> {
     pub mounts: &'a [Mount],
     pub selinux: &'a str,
     pub mem_limit: Option<&'a str>,
+    /// Host `~/.gitconfig`, when `--git` asked for it and the file exists.
+    pub gitconfig: Option<&'a Path>,
 }
 
 pub fn plan(assets: &Assets, input: PlanInput<'_>) -> Plan {
@@ -84,7 +86,7 @@ pub fn plan(assets: &Assets, input: PlanInput<'_>) -> Plan {
 pub fn override_body(input: &PlanInput<'_>) -> Vec<String> {
     let mut body = Vec::new();
 
-    if !input.mounts.is_empty() || input.ro_workspace {
+    if !input.mounts.is_empty() || input.ro_workspace || input.gitconfig.is_some() {
         body.push("    volumes:".to_string());
         if input.ro_workspace {
             body.push(format!(
@@ -95,6 +97,15 @@ pub fn override_body(input: &PlanInput<'_>) -> Vec<String> {
         }
         for m in input.mounts {
             body.push(m.volume_line(input.selinux));
+        }
+        // Read-only: the container needs an identity to commit with, not the ability to
+        // rewrite the host's git configuration.
+        if let Some(gc) = input.gitconfig {
+            body.push(format!(
+                "      - {}:/home/node/.gitconfig:ro{}",
+                gc.display(),
+                input.selinux
+            ));
         }
     }
 

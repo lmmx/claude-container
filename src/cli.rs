@@ -59,6 +59,44 @@ pub struct Args {
     #[usage(long, exclusive, help_heading = "Container options")]
     pub precondition: bool,
 
+    /// Open a named group of hosts in the allowlist. Repeatable
+    ///
+    /// api.anthropic.com is always permitted; everything else is opt-in. Opening a group
+    /// permits the destination, not an operation: squid relays a CONNECT tunnel opaquely,
+    /// so `--allow github` permits pushes and gists as much as it permits clones.
+    #[usage(
+        long,
+        value_name = "GROUP",
+        choices("anthropic-auth", "github", "npm", "telemetry"),
+        help_heading = "Container options"
+    )]
+    pub allow: Vec<String>,
+
+    /// Mount ~/.gitconfig read-only so commits inside the container have an identity
+    ///
+    /// Local git needs no network. This grants none: pair it with `--allow github` for
+    /// clone and fetch.
+    #[usage(long, help_heading = "Container options")]
+    pub git: bool,
+
+    /// Run once with permissive egress and report what the gateway saw, then exit
+    ///
+    /// Forces headless and permit-all, runs the command under a deadline, and digests
+    /// the proxy log. Distinguishes a denied host from one that was allowed and still
+    /// failed, from a client that never used the proxy at all.
+    #[usage(long, conflicts("--no-gateway"), help_heading = "Container options")]
+    pub probe: bool,
+
+    /// Seconds a --probe run may take before it is stopped
+    #[usage(
+        long,
+        value_name = "SECS",
+        default = "60",
+        requires("--probe"),
+        help_heading = "Container options"
+    )]
+    pub probe_timeout: u64,
+
     // ---- claude: session ----
     /// Run headless with TEXT as the prompt, then exit
     #[usage(
@@ -152,9 +190,19 @@ pub struct Args {
     #[usage(long, help_heading = "Claude Code options (passed through)")]
     pub cloud: bool,
 
-    /// Resume a web session in this terminal
-    #[usage(long, help_heading = "Claude Code options (passed through)")]
-    pub teleport: bool,
+    /// Resume a web session in this terminal; --teleport=ID for a specific one
+    ///
+    /// Claude Code documents this as `claude --teleport <session id>`, and reports
+    /// preconditions -- a dirty git tree, a session that does not exist, a checkout
+    /// pointing at a different repo -- before it does anything. Passing it as a bare
+    /// switch, as this runner used to, made the id unreachable.
+    #[usage(
+        long,
+        require_equals,
+        value_name = "ID",
+        help_heading = "Claude Code options (passed through)"
+    )]
+    pub teleport: Option<Option<String>>,
 
     /// Interactive session via Remote Control
     #[usage(
@@ -199,7 +247,7 @@ impl Args {
         if self.cloud {
             v.push("--cloud");
         }
-        if self.teleport {
+        if self.teleport.is_some() {
             v.push("--teleport");
         }
         if self.remote_control {
@@ -243,14 +291,19 @@ impl Args {
                 a.push(v.clone());
             }
         }
-        for (flag, on) in [
-            ("--cloud", self.cloud),
-            ("--teleport", self.teleport),
-            ("--rc", self.remote_control),
-        ] {
+        for (flag, on) in [("--cloud", self.cloud), ("--rc", self.remote_control)] {
             if on {
                 a.push(flag.into());
             }
+        }
+        // The session id, when there is one, has to reach claude as its value.
+        match &self.teleport {
+            Some(Some(id)) => {
+                a.push("--teleport".into());
+                a.push(id.clone());
+            }
+            Some(None) => a.push("--teleport".into()),
+            None => {}
         }
         match &self.debug {
             Some(Some(f)) => {
