@@ -10,6 +10,11 @@ services:
       dockerfile: ${CLAUDE_CONTAINER_DIR}/Dockerfile.proxy
     networks: [caged, egress]
     restart: "no"
+    # The active allowlist is mounted rather than baked, so editing it takes effect on
+    # the next run instead of needing a rebuild. The runner points this at the
+    # user's own squid.conf, or at the permit-all file for `-n`.
+    volumes:
+      - ${CLAUDE_SQUID_CONF}:/etc/squid/squid.conf:ro
 
   claude-auth-workspace:
     networks: [caged]
@@ -21,5 +26,3 @@ services:
       DISABLE_TELEMETRY: "1"
       DISABLE_ERROR_REPORTING: "1"
       DISABLE_AUTOUPDATER: "1"
-    volumes:
-      - ${CLAUDE_CONTAINER_DIR}/verify-egress.sh:/usr/local/bin/verify-egress:ro

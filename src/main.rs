@@ -1,0 +1,196 @@
+//! Run Claude Code in a rootless Podman container with a default-deny egress boundary.
+//!
+//! The workspace container sits alone on an internal network that by construction cannot
+//! leave the host; a sibling Squid container is attached to both that network and the
+//! outside, so it is the only path out. Because the filtering happens in a separate
+//! container, nothing Claude Code runs can modify its own network rules.
+//!
+//! This binary decides which compose layers apply, generates the one layer that cannot
+//! be written ahead of time, starts the gateway, runs Claude, and records what the
+//! gateway saw.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use claude_container::{assets, cli, compose, egress, host, mounts, podman, precondition};
+
+use assets::Assets;
+use host::fail;
+
+/// Memory cap for the workspace container. "none" disables it. Only applied when the
+/// host can actually enforce it -- see `host::cgroup_limits_available`.
+fn mem_limit() -> Option<String> {
+    let v = std::env::var("CLAUDE_CONTAINER_MEM").unwrap_or_else(|_| "4g".into());
+    if v == "none" || v.is_empty() {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+fn main() -> ExitCode {
+    let args = cli::Args::parse();
+
+    // From here on this process must outlive its children, so that the gateway is torn
+    // down and logged even when the session ends with Ctrl-C.
+    podman::ignore_interrupt();
+
+    if args.precondition {
+        return ExitCode::from(precondition::run());
+    }
+
+    let hostcfg = host::HostConfig::resolve();
+    let assets = Assets::prepare();
+    if assets.external {
+        eprintln!("NOTE: compose stack from {}", assets.dir.display());
+    }
+
+    // `required_unless("--precondition")` guarantees this.
+    let dir = args.dir.clone().expect("a workspace directory");
+    let workspace = host::resolve_dir(&dir).unwrap_or_else(|e| {
+        // `-r abc123 ~/repo` parses the id as the workspace, because `--resume` takes
+        // its value with `=`. Say so rather than only reporting a missing directory.
+        if args.resume == Some(None) {
+            eprintln!(
+                "ERROR: {e}\n       --resume takes its value with '=': try -r={} instead.",
+                dir.display()
+            );
+            std::process::exit(1);
+        }
+        fail(e)
+    });
+
+    let mounts = mounts::collect(&args.extra, &args.ro).unwrap_or_else(|e| fail(e));
+    let selinux = host::selinux_opt();
+
+    let gateway = !args.no_gateway;
+    let allowlist = !args.unrestricted_network;
+    let headless = args.print.is_some();
+
+    let egress_mode = if !gateway {
+        "none"
+    } else if allowlist {
+        println!("EGRESS: RESTRICTED (allowlist, logged)");
+        "restricted"
+    } else {
+        println!("EGRESS: PERMISSIVE (all HTTP(S) permitted, logged)");
+        "permissive"
+    };
+    if !gateway {
+        println!("WARNING: EGRESS: UNOBSERVED (no gateway, nothing logged)");
+    }
+
+    let remote = args.remote_flags();
+    if !remote.is_empty() && gateway && allowlist {
+        eprintln!(
+            "WARNING: {}: needs claude.ai, which the restricted allowlist",
+            remote.join(" ")
+        );
+        eprintln!("         may not permit. Run with -n, or uncomment the anthropic_auth lines");
+        eprintln!("         in {}.", assets.squid_conf.display());
+    }
+
+    let plan = compose::plan(
+        &assets,
+        compose::PlanInput {
+            gateway,
+            headless,
+            ro_workspace: args.ro_workspace,
+            workspace: &workspace,
+            mounts: &mounts,
+            selinux,
+            mem_limit: compose::enforceable_mem_limit(mem_limit().as_deref()),
+        },
+    );
+
+    let env = podman::Env {
+        context: workspace.display().to_string(),
+        container_dir: assets.dir.display().to_string(),
+        host_json: hostcfg.json.display().to_string(),
+        host_dir: hostcfg.dir.display().to_string(),
+        squid_conf: assets.squid_conf_for(allowlist).display().to_string(),
+    };
+
+    let claude_args = claude_command_line(&args, &mounts);
+
+    let session = egress::Session::new(
+        egress_mode,
+        if headless { "headless" } else { "interactive" },
+        &workspace,
+        if args.ro_workspace { "ro" } else { "rw" },
+        &mounts,
+        &claude_args,
+    );
+
+    if gateway {
+        start_gateway(&env, &plan.files, args.build);
+    }
+    if headless {
+        println!("MODE: HEADLESS");
+    }
+
+    let status = run_claude(&env, &plan.files, args.build, &claude_args);
+
+    if gateway {
+        egress::teardown(&env, &plan.files, &session);
+    }
+
+    match status {
+        Some(0) => ExitCode::SUCCESS,
+        Some(c) => ExitCode::from(c.clamp(0, 255) as u8),
+        None => ExitCode::FAILURE,
+    }
+}
+
+/// Everything after the service name, in the order claude expects it.
+///
+/// The prompt goes last so claude reads it as the positional query.
+fn claude_command_line(args: &cli::Args, mounts: &[mounts::Mount]) -> Vec<String> {
+    let mut v = mounts::add_dir_args(mounts);
+    v.extend(args.claude_args());
+    v.extend(args.passthrough.iter().cloned());
+    if let Some(prompt) = &args.print {
+        v.push(prompt.clone());
+    }
+    v
+}
+
+/// Start the gateway first; `run` does not reliably honour `depends_on`.
+fn start_gateway(env: &podman::Env, files: &[PathBuf], build: bool) {
+    let mut a: Vec<&str> = vec!["--in-pod", "false", "up", "-d"];
+    if build {
+        a.push("--build");
+    }
+    a.push("proxy");
+    let status = podman::compose(env, files, &a).status();
+    match status {
+        Ok(s) if s.success() => {}
+        Ok(s) => fail(format!("could not start the gateway (podman exited {s})")),
+        Err(e) => fail(format!("could not run podman: {e}")),
+    }
+}
+
+fn run_claude(
+    env: &podman::Env,
+    files: &[PathBuf],
+    build: bool,
+    claude_args: &[String],
+) -> Option<i32> {
+    let mut a: Vec<String> = ["--in-pod", "false", "run", "--rm"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if build {
+        a.push("--build".into());
+    }
+    a.push("claude-auth-workspace".into());
+    a.extend(claude_args.iter().cloned());
+
+    match podman::compose(env, files, &a).status() {
+        Ok(s) => s.code().or(Some(1)),
+        Err(e) => {
+            eprintln!("ERROR: could not run podman: {e}");
+            None
+        }
+    }
+}

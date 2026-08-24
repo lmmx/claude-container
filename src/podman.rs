@@ -1,0 +1,117 @@
+//! Running podman, and getting Ctrl-C right while doing it.
+//!
+//! The shell version relied on a property of shells: while `podman compose run` is in
+//! the foreground, bash defers its `INT` trap until that command returns, so Ctrl-C
+//! reaches Claude Code and teardown still happens afterwards. A Rust process has no such
+//! behaviour -- the default disposition kills it on the spot and the gateway is left
+//! running.
+//!
+//! So the parent ignores `SIGINT` and the child restores the default before `exec`. The
+//! terminal sends the signal to the whole foreground process group either way: Claude
+//! Code sees its interrupt, this process survives to tear the gateway down. That is what
+//! a shell does, for the same reason.
+//!
+//! Two symbols' worth of libc is declared here rather than taken as a dependency.
+//! `SIGINT`, `SIG_DFL` and `SIG_IGN` have these values on every Unix this runs on.
+
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+#[cfg(unix)]
+mod sig {
+    extern "C" {
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+
+    const SIGINT: i32 = 2;
+    const SIG_DFL: usize = 0;
+    const SIG_IGN: usize = 1;
+
+    pub fn ignore_interrupt() {
+        unsafe {
+            signal(SIGINT, SIG_IGN);
+        }
+    }
+
+    /// Runs in the child between fork and exec. `signal` is async-signal-safe, which is
+    /// the entire requirement on code in that window.
+    pub fn restore_interrupt() {
+        unsafe {
+            signal(SIGINT, SIG_DFL);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod sig {
+    pub fn ignore_interrupt() {}
+    pub fn restore_interrupt() {}
+}
+
+pub use sig::ignore_interrupt;
+
+/// The compose project name.
+///
+/// Fixed rather than derived: podman-compose would otherwise name the project after the
+/// directory holding the compose files, which is now a cache directory. The teardown
+/// filter matches on this label, so the two have to agree.
+pub const PROJECT: &str = "claude-container";
+
+/// Environment every podman invocation needs.
+#[derive(Clone)]
+pub struct Env {
+    pub context: String,
+    pub container_dir: String,
+    pub host_json: String,
+    pub host_dir: String,
+    pub squid_conf: String,
+}
+
+fn base(env: &Env) -> Command {
+    let mut c = Command::new("podman");
+    c.env("PODMAN_COMPOSE_PROVIDER", "podman-compose")
+        .env("COMPOSE_PROJECT_NAME", PROJECT)
+        .env("CONTEXT", &env.context)
+        .env("CLAUDE_CONTAINER_DIR", &env.container_dir)
+        .env("CLAUDE_HOST_JSON", &env.host_json)
+        .env("CLAUDE_HOST_DIR", &env.host_dir)
+        .env("CLAUDE_SQUID_CONF", &env.squid_conf);
+    apply_child_signals(&mut c);
+    c
+}
+
+fn apply_child_signals(c: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            c.pre_exec(|| {
+                sig::restore_interrupt();
+                Ok(())
+            });
+        }
+    }
+    let _ = c;
+}
+
+/// `podman compose -f ... -f ... <args>`
+pub fn compose(env: &Env, files: &[impl AsRef<Path>], args: &[impl AsRef<OsStr>]) -> Command {
+    let mut c = base(env);
+    c.arg("compose");
+    for f in files {
+        c.arg("-f").arg(f.as_ref());
+    }
+    for a in args {
+        c.arg(a.as_ref());
+    }
+    c
+}
+
+/// A plain `podman` call whose output is captured rather than shown.
+pub fn quiet(env: &Env, args: &[&str]) -> Option<String> {
+    let mut c = base(env);
+    c.args(args).stdin(Stdio::null());
+    let out = c.output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}

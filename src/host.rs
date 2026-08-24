@@ -1,0 +1,144 @@
+//! Facts about the host that change what the runner may emit.
+//!
+//! Each probe here answers a question the compose files cannot ask: whether SELinux will
+//! refuse an unlabelled bind mount, whether rootless podman will accept a memory limit,
+//! and where this user's state lives.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Print `ERROR: msg` and exit 1, the way the shell version did.
+pub fn fail(msg: impl std::fmt::Display) -> ! {
+    eprintln!("ERROR: {msg}");
+    std::process::exit(1);
+}
+
+pub fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+pub fn home() -> PathBuf {
+    env_path("HOME").unwrap_or_else(|| fail("HOME is not set"))
+}
+
+/// Resolve to a physical, symlink-free directory path, as `cd "$1" && pwd -P` did.
+pub fn resolve_dir(p: &Path) -> Result<PathBuf, String> {
+    let abs = fs::canonicalize(p).map_err(|e| format!("not a directory: {} ({e})", p.display()))?;
+    if !abs.is_dir() {
+        return Err(format!("not a directory: {}", p.display()));
+    }
+    Ok(abs)
+}
+
+/// Under SELinux an unlabelled bind mount is unreadable from the container. `z` applies
+/// the shared label; `Z` is deliberately not used, since it relabels the host directory
+/// in place -- a persistent change to your filesystem, which is the exact side effect
+/// the read-only mounts exist to avoid.
+pub fn selinux_opt() -> &'static str {
+    let enforcing = Command::new("getenforce")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "Enforcing")
+        .unwrap_or(false);
+    if enforcing {
+        ",z"
+    } else {
+        ""
+    }
+}
+
+/// Effective uid, without pulling in libc for one number.
+fn euid() -> u32 {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("Uid:"))
+                .and_then(|l| l.split_whitespace().nth(1).map(str::to_owned))
+        })
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| {
+            Command::new("id")
+                .arg("-u")
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+                .unwrap_or(1000)
+        })
+}
+
+/// Rootless podman errors out rather than ignoring `mem_limit` when the memory
+/// controller has not been delegated, so the limits are only emitted when they will
+/// work. Compose cannot express that condition, which is why they are generated rather
+/// than declared.
+pub fn cgroup_limits_available() -> bool {
+    if !Path::new("/sys/fs/cgroup/cgroup.controllers").is_file() {
+        return false; // not cgroups v2
+    }
+    let uid = euid();
+    if uid == 0 {
+        return true; // rootful: always enforceable
+    }
+    let f = format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/cgroup.controllers");
+    match fs::read_to_string(&f) {
+        Err(_) => true, // unknown layout: assume it works
+        Ok(s) => s.split_whitespace().any(|c| c == "memory"),
+    }
+}
+
+/// Where this user's Claude Code config is kept, deliberately apart from the host
+/// install so a container session cannot write the host's `~/.claude`.
+pub struct HostConfig {
+    pub json: PathBuf,
+    pub dir: PathBuf,
+}
+
+impl HostConfig {
+    pub fn resolve() -> Self {
+        let home = home();
+        let json =
+            env_path("CLAUDE_HOST_JSON").unwrap_or_else(|| home.join(".claude-container.json"));
+        let dir = env_path("CLAUDE_HOST_DIR").unwrap_or_else(|| home.join(".claude-container"));
+
+        // podman creates a directory when a bind-mount source is missing, which turns the
+        // config file into an unusable directory on the next run.
+        if json.is_dir() {
+            fail(format!(
+                "{} is a directory (podman auto-created it). rm -rf it and rerun.",
+                json.display()
+            ));
+        }
+        if let Err(e) = fs::create_dir_all(&dir) {
+            fail(format!("could not create {}: {e}", dir.display()));
+        }
+        if !json.exists() {
+            if let Err(e) = fs::write(&json, "{}\n") {
+                fail(format!("could not create {}: {e}", json.display()));
+            }
+        }
+        HostConfig { json, dir }
+    }
+}
+
+/// `$XDG_STATE_HOME/claude-container`, defaulting to `~/.local/state/...`.
+pub fn state_dir() -> PathBuf {
+    env_path("XDG_STATE_HOME")
+        .unwrap_or_else(|| home().join(".local/state"))
+        .join("claude-container")
+}
+
+/// `$XDG_CACHE_HOME/claude-container`, defaulting to `~/.cache/...`.
+pub fn cache_dir() -> PathBuf {
+    env_path("XDG_CACHE_HOME")
+        .unwrap_or_else(|| home().join(".cache"))
+        .join("claude-container")
+}
+
+/// `$XDG_CONFIG_HOME/claude-container`, defaulting to `~/.config/...`.
+pub fn config_dir() -> PathBuf {
+    env_path("XDG_CONFIG_HOME")
+        .unwrap_or_else(|| home().join(".config"))
+        .join("claude-container")
+}
