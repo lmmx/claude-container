@@ -81,7 +81,7 @@ impl Session {
 /// Capture the proxy's logs under a header, then bring the stack down.
 pub fn teardown(env: &Env, files: &[PathBuf], session: &Session) {
     let path = log_path();
-    match proxy_container(env) {
+    match proxy_container(env, Scope::Any) {
         Some(cid) => {
             let logs = podman::quiet(env, &["logs", &cid]).unwrap_or_default();
             match append(&path, &session.header(), &logs) {
@@ -100,18 +100,40 @@ pub fn teardown(env: &Env, files: &[PathBuf], session: &Session) {
 
 /// The proxy's log so far, for a caller that wants to read it rather than file it.
 pub fn proxy_logs(env: &Env) -> String {
-    match proxy_container(env) {
+    match proxy_container(env, Scope::Any) {
         Some(cid) => podman::quiet(env, &["logs", &cid]).unwrap_or_default(),
         None => String::new(),
     }
 }
 
-fn proxy_container(env: &Env) -> Option<String> {
+/// Whether the gateway is serving, rather than merely having been created.
+///
+/// A squid that exits while parsing its configuration leaves a container behind, so
+/// `Scope::Any` still resolves it and its log still reads back -- which is why an empty
+/// tally alone cannot tell a client that ignored the proxy from a proxy that was never
+/// there to ignore.
+pub fn proxy_running(env: &Env) -> bool {
+    proxy_container(env, Scope::Running).is_some()
+}
+
+/// Which containers a lookup matches.
+///
+/// Teardown wants the exited case, because that is where the log of a failed startup
+/// lives. The probe wants the running case, because that is the question it is asking.
+enum Scope {
+    Running,
+    Any,
+}
+
+fn proxy_container(env: &Env, scope: Scope) -> Option<String> {
     let out = podman::quiet(
         env,
         &[
             "ps",
-            "-aq",
+            match scope {
+                Scope::Running => "-q",
+                Scope::Any => "-aq",
+            },
             "--filter",
             &format!("label=io.podman.compose.project={PROJECT}"),
             "--filter",

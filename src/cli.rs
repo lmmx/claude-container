@@ -84,8 +84,25 @@ pub struct Args {
     /// Forces headless and permit-all, runs the command under a deadline, and digests
     /// the proxy log. Distinguishes a denied host from one that was allowed and still
     /// failed, from a client that never used the proxy at all.
-    #[usage(long, conflicts("--no-gateway"), help_heading = "Container options")]
+    ///
+    /// Conflicts with --allow: the permissive configuration a probe mounts carries no
+    /// include line, so a group selected alongside it takes no effect and reporting it
+    /// as active would describe a file that is not the file mounted.
+    #[usage(
+        long,
+        conflicts("--no-gateway", "--allow"),
+        help_heading = "Container options"
+    )]
     pub probe: bool,
+
+    /// With --probe, ask for two known hosts instead of running Claude Code
+    ///
+    /// Replaces the entrypoint with curl and requests api.anthropic.com and
+    /// example.com, both permitted under the permissive egress a probe mounts. A
+    /// verdict other than ALL REQUESTS PERMITTED here is the harness, not a client,
+    /// which is what makes a subsequent probe of a real command readable.
+    #[usage(long, requires("--probe"), help_heading = "Container options")]
+    pub self_test: bool,
 
     /// Seconds a --probe run may take before it is stopped
     #[usage(

@@ -412,6 +412,28 @@ fn a_gitconfig_carrying_only_an_identity_raises_nothing() {
 }
 
 #[test]
+fn a_gitconfig_that_includes_another_file_is_called_out_as_partial() {
+    // The mount carries one file, and git resolves the include against a path that is
+    // not mounted, so the identity the container commits with may not be there.
+    let include = "[include]\n\tpath = ~/.gitconfig-shared\n";
+    let w = claude_container::host::gitconfig_credential_warnings(include);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].starts_with("line 1: an include directive"), "{w:?}");
+
+    let conditional =
+        "[user]\n\tname = Someone\n[includeIf \"gitdir:~/work/\"]\n\tpath = ~/.gitconfig-work\n";
+    let w = claude_container::host::gitconfig_credential_warnings(conditional);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].starts_with("line 3: an includeIf directive"), "{w:?}");
+}
+
+#[test]
+fn a_commented_out_include_raises_nothing() {
+    let conf = "# [include]\n; [includeIf \"gitdir:/x\"]\n[user]\n\temail = a@b.c\n";
+    assert!(claude_container::host::gitconfig_credential_warnings(conf).is_empty());
+}
+
+#[test]
 fn a_gitconfig_carrying_credentials_is_called_out() {
     let helper = "[credential]\n\thelper = store\n";
     assert_eq!(
@@ -452,4 +474,22 @@ fn probing_without_a_gateway_is_refused() {
     // There would be nothing to observe.
     let e = parse_err(&["--probe", "--no-gateway", "/ws"]);
     assert!(e.contains("no-gateway") || e.contains("probe"), "{e}");
+}
+
+#[test]
+fn probing_with_a_selected_group_is_refused() {
+    // A probe mounts the permissive configuration, which carries no include line, so the
+    // group could not take effect and naming it would state something untrue.
+    let e = parse_err(&["--probe", "--allow", "github", "/ws"]);
+    assert!(e.contains("allow") || e.contains("probe"), "{e}");
+}
+
+#[test]
+fn the_self_test_needs_a_probe_to_report_it() {
+    let a = parse(&["--probe", "--self-test", "/ws"]);
+    assert!(a.self_test);
+    assert!(!parse(&["--probe", "/ws"]).self_test);
+
+    let e = parse_err(&["--self-test", "/ws"]);
+    assert!(e.contains("--probe"), "{e}");
 }

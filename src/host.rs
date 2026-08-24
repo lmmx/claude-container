@@ -132,12 +132,19 @@ pub fn gitconfig() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// Credential-shaped content in a gitconfig that is about to cross the boundary.
+/// Content in a gitconfig that the mount does not carry, or carries too much of.
 ///
 /// Mounting a gitconfig read-only is normally just an identity. It is not always: a
 /// `url.*.insteadOf` rewrite can carry a token inline, and a credential helper names
 /// where more of them live. Neither is a reason to refuse the mount -- it is the user's
 /// file and their call -- but it is a reason to say so out loud.
+///
+/// `include` and `includeIf` point the other way: `--git` mounts one file, and git
+/// resolves those directives against paths that are not mounted, so a configuration
+/// keeping its identity behind `[includeIf "gitdir:~/work/"]` reaches the container
+/// without the `user.email` that `git commit` needs. Resolving them here would mean
+/// matching git's `gitdir` patterns against the workspace path, which is a larger piece
+/// of work than saying that the mounted file is partial.
 pub fn gitconfig_credential_warnings(conf: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (n, line) in conf.lines().enumerate() {
@@ -148,6 +155,19 @@ pub fn gitconfig_credential_warnings(conf: &str) -> Vec<String> {
         let lower = l.to_lowercase();
         if lower.contains("helper") && lower.contains('=') {
             out.push(format!("line {}: a credential helper is configured", n + 1));
+        }
+        // Section names are case-insensitive in git, and a section may carry its keys on
+        // the same line, so the header is what is matched rather than the `path` key.
+        if lower.starts_with("[includeif") {
+            out.push(format!(
+                "line {}: an includeIf directive names a file that is not mounted",
+                n + 1
+            ));
+        } else if lower.starts_with("[include]") {
+            out.push(format!(
+                "line {}: an include directive names a file that is not mounted",
+                n + 1
+            ));
         }
         // A token embedded in a rewrite rule: https://x-access-token:ghp_...@github.com/
         if lower.contains("://") && l.contains('@') && l.contains(':') {

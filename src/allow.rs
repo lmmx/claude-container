@@ -19,18 +19,15 @@ pub struct Group {
     pub domains: &'static [&'static str],
 }
 
-/// Always allowed: without it there is no Claude Code session to contain.
-pub const BASE: Group = Group {
-    name: "anthropic",
-    why: "the API itself",
-    domains: &["api.anthropic.com"],
-};
-
-/// Everything else is opt-in.
+/// The groups that can be opted in.
 ///
-/// `anthropic-auth` is separate from the base because it is only needed to *log in*: once
-/// the code-paste flow has completed, dropping it narrows the allowlist to one hostname,
-/// which is the posture the README recommends settling on.
+/// `api.anthropic.com` is not among them and has no constant here: it is permitted by the
+/// `anthropic_api` acl in `assets/squid.conf`, and a second copy in this file would be a
+/// pair of values with nothing keeping them equal.
+///
+/// `anthropic-auth` is separate from `api.anthropic.com` because it is only needed to *log
+/// in*: once the code-paste flow has completed, dropping it narrows the allowlist to one
+/// hostname, which is the posture the README recommends settling on.
 ///
 /// The `github`, `npm` and `telemetry` sets are Anthropic's own devcontainer allowlist
 /// (`.devcontainer/init-firewall.sh` in anthropics/claude-code), which is the closest
@@ -123,8 +120,10 @@ mod tests {
     }
 
     #[test]
-    fn a_hyphenated_group_yields_a_valid_acl_name() {
-        // squid ACL names cannot contain hyphens.
+    fn a_hyphenated_group_yields_an_underscored_acl_name() {
+        // squid 6.9 accepts a hyphenated ACL name: `acl cc-bad dstdomain .example.com`
+        // both parses and starts. The substitution is this project's naming convention
+        // rather than squid's requirement, and the test pins the name emitted.
         let f = fragment(&["anthropic-auth".to_string()]);
         assert!(f.contains("acl cc_anthropic_auth dstdomain"));
         assert!(!f.contains("acl cc_anthropic-auth"));

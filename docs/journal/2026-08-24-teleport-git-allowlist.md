@@ -116,6 +116,11 @@ the generated override, and the emitted fragment.
 
 ## Not verified
 
+This section is superseded in part by `2026-08-24-probe-hardening.md`, which catalogues
+eight defects in the code this entry describes — among them that `--probe` reports a squid
+that exited during configuration parsing as a client that ignored `HTTPS_PROXY`, so the
+first real run recommended below returns a verdict that names the wrong cause.
+
 Nothing here has run against a real podman or a real Claude Code. Specifically unverified:
 
 - that `--teleport=ID` is accepted as spelled (inferred from a changelog, not observed)

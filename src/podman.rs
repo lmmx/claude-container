@@ -116,21 +116,27 @@ pub fn compose(env: &Env, files: &[impl AsRef<Path>], args: &[impl AsRef<OsStr>]
 /// input is exactly the kind of failure it exists to characterise, and it should still
 /// produce a report. Polling is fine at this granularity -- the alternative is a signal
 /// handler for one bounded wait.
+///
+/// The elapsed duration is returned alongside the exit code because the probe's report
+/// reads them together: a command that exited non-zero in under a second explains an
+/// empty proxy log by itself, and the measurement the deadline test already makes is the
+/// one that says so. `None` is a run that did not exit on its own -- the deadline stopped
+/// it, or it could not be waited for.
 pub fn wait_with_timeout(
     child: &mut std::process::Child,
     timeout: std::time::Duration,
-) -> Option<i32> {
+) -> (Option<i32>, std::time::Duration) {
     let start = std::time::Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.code().or(Some(1)),
+            Ok(Some(status)) => return (status.code().or(Some(1)), start.elapsed()),
             Ok(None) => {}
-            Err(_) => return None,
+            Err(_) => return (None, start.elapsed()),
         }
         if start.elapsed() >= timeout {
             let _ = child.kill();
             let _ = child.wait();
-            return None;
+            return (None, start.elapsed());
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }

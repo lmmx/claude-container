@@ -1,0 +1,60 @@
+# The generated `allow.conf` is mounted into a squid that the runner never validates, so
+# a fragment squid refuses to load takes the gateway down at startup and the probe reads
+# the resulting FATAL as an empty access log. The second job is the check that catches
+# that before a release does.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  rust:
+    name: test, clippy, fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy -- -D warnings
+      - run: cargo test
+
+  squid-parse:
+    name: generated allow.conf loads
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the proxy image
+        run: docker build -f assets/Dockerfile.proxy -t claude-container-proxy assets/
+      - name: Parse the baseline against every --allow selection
+        # The empty selection is included because the fragment is written on every run
+        # and squid refuses to start on a missing include, so the file with no groups in
+        # it is mounted more often than any other. `$sel` is unquoted so that the empty
+        # case passes no arguments at all.
+        run: |
+          set -euo pipefail
+          for sel in "" \
+                     "anthropic-auth" \
+                     "github" \
+                     "npm" \
+                     "telemetry" \
+                     "anthropic-auth github npm telemetry"; do
+            echo "--- allow: ${sel:-(none)}"
+            cargo run --quiet --example allow-fragment -- $sel > "$RUNNER_TEMP/allow.conf"
+            docker run --rm \
+              -v "$RUNNER_TEMP/allow.conf:/etc/squid/conf.d/allow.conf:ro" \
+              claude-container-proxy squid -k parse -f /etc/squid/squid.conf
+          done
+      - name: Parse the permissive configuration
+        # Mounted in place of the baseline by -n and by every --probe run, and carrying no
+        # include line, so it is checked on its own rather than against a fragment.
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}/assets/squid.permissive.conf:/tmp/permissive.conf:ro" \
+            claude-container-proxy squid -k parse -f /tmp/permissive.conf

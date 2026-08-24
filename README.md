@@ -146,6 +146,12 @@ credential helper or a URL with an embedded token, the agent can read it. The ru
 so before it starts. It is your file and your call, but it should be a call rather than a
 surprise.
 
+One file is mounted, and git resolves `include` and `includeIf` against paths that are
+not. A configuration keeping its identity behind `[includeIf "gitdir:~/work/"]` therefore
+reaches the container without the `user.email` that `git commit` needs, so the runner
+names the directive and its line number rather than letting the commit fail inside the
+container.
+
 ## Probing
 
 When something fails, three causes look identical from the terminal: a host that was
@@ -171,6 +177,30 @@ The verdict that matters most is `NO PROXY TRAFFIC`. It means the client never u
 gateway, so no allowlist change can help — a client ignoring `HTTPS_PROXY`, or a transport
 the proxy cannot carry, or an inbound connection that `internal: true` forbids by
 construction.
+
+That verdict is qualified by the run's own outcome, and never printed for a failure it
+does not fit. A gateway that is no longer running when the log is read reports `GATEWAY
+DID NOT START` with squid's output verbatim, because a squid that exited while parsing
+its configuration writes a `FATAL:` line and no access lines at all. A command that exited
+non-zero in under a second explains an empty log by itself, and the report says so instead
+of accusing the client.
+
+`--probe` mounts the permissive configuration, which carries no `include` line, so it
+conflicts with `--allow`: a group named alongside it could not take effect.
+
+### A positive control
+
+`--self-test` replaces the entrypoint with two `curl` requests, one to `api.anthropic.com`
+and one to `example.com`, both permitted under the permissive egress a probe mounts.
+
+```shell
+claude-container --probe --self-test ~/repo
+```
+
+`ALL REQUESTS PERMITTED` naming exactly those two hosts means the gateway, the proxy
+environment and the log path all work, which is what makes a probe of a real command
+readable. Anything else is the harness rather than a client, because `curl` reads
+`HTTPS_PROXY`.
 
 ## Directories
 
@@ -318,6 +348,8 @@ writes out at run time.
 | `assets/squid.conf` | Default allowlist, seeded into `~/.config/claude-container/`. |
 | `assets/squid.permissive.conf` | Permit-all, for measurement. |
 | `assets/verify-egress.sh` | Tests the allowlist and the route separately. |
+| `examples/allow-fragment.rs` | Prints the fragment a selection compiles to, for CI. |
+| `.github/workflows/ci.yml` | Tests, clippy, fmt, and `squid -k parse` on the fragment. |
 
 There is no `compose.permissive.yml` any more: the gateway mounts whichever allowlist the
 mode selects, so swapping it needs no extra layer.

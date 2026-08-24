@@ -10,6 +10,16 @@ Scope: the defects in `--probe`, `--allow`, `--git` and `--teleport` introduced 
 `dfbb2d9` on branch `allow-git-probe-teleport`, and the absence of any continuous
 integration in the repository.
 
+## Status
+
+P1 through P8 are implemented; P9 is not. `docs/journal/2026-08-24-probe-hardening.md`
+records what the code does as a result, what was run against a real squid, and what
+remains unrun. Each planned change below carries the status it reached and any deviation
+from what this document prescribed. The file:line references in the defect sections were
+checked against the code as this document found it, and four corrections are marked
+**corrected** inline; the references in those sections still point at that code, not at the
+implementation, which the journal entry references instead.
+
 ## The problem this document exists to fix
 
 `--probe` exists to distinguish three causes of a failed run that look identical from the
@@ -44,8 +54,9 @@ fail to parse it, read the parse error, discard it, and report that Claude Code 
   startup still resolves to a container id.
 - `egress::proxy_logs` calls `podman logs` on that id (src/egress.rs:102) — a squid that
   exited during configuration parsing returns its `FATAL:` diagnostic rather than an access
-  log, and `assets/squid.conf:8` directs `cache_log` to `stdio:/dev/stderr`, placing that
-  diagnostic in the same stream the probe reads.
+  log, and `assets/squid.conf:30` directs `cache_log` to `stdio:/dev/stderr`, placing that
+  diagnostic in the same stream the probe reads (**corrected**: `cache_log` is at
+  assets/squid.conf:30, and assets/squid.conf:8 is the commented-out `anthropic_tel` acl).
 - `tally` requires field 0 to parse as a timestamp (src/probe.rs:48-50) — squid's
   diagnostic lines are discarded, producing an empty tally from a log that names the cause.
 - `Assets::write_allow_fragment` writes `allow.conf` on every run (src/assets.rs:116-117)
@@ -89,8 +100,11 @@ fail to parse it, read the parse error, discard it, and report that Claude Code 
   (src/main.rs:70) — `--probe` forces the permissive configuration through
   `Assets::squid_conf_for` (src/assets.rs:104), and the permissive configuration carries no
   `include` line.
-- `allow::warn_if_fragment_unreachable` inspects the restricted `squid.conf`
-  (src/allow.rs:95-104) — under `--probe` it reports on a file that is not the file mounted.
+- `Assets::warn_if_fragment_unreachable` inspects the restricted `squid.conf`
+  (src/assets.rs:126-143) — under `--probe` it reports on a file that is not the file
+  mounted (**corrected**: the function is `Assets::warn_if_fragment_unreachable` at
+  src/assets.rs:126-143, and src/allow.rs:95-104 is `INCLUDE_LINE` and
+  `baseline_includes_fragment`).
 - `main` prints the selected groups regardless of which configuration is mounted — a
   `--probe --allow github` run names a group that the mounted configuration does not
   contain.
@@ -127,16 +141,18 @@ fail to parse it, read the parse error, discard it, and report that Claude Code 
 
 - `tcp()` reports `block` on any non-zero exit from `exec 3<>/dev/tcp/$1/$2`
   (assets/verify-egress.sh:21), and the host-services loop expects `block`
-  (assets/verify-egress.sh:57-60) — a refused connection and an enforced isolation
+  (assets/verify-egress.sh:55-58, **corrected** from :57-60) — a refused connection and an
+  enforced isolation
   boundary produce the same PASS, so the check confirms isolation only when a listener is
   running.
 - The script's header instructs the operator to run `python3 -m http.server 8765` on the
   host before running it (assets/verify-egress.sh:7-8) — the check depends on a manual step
   outside the program.
-- `GW` is derived from the container's default route (assets/verify-egress.sh:52) and the
-  workspace container sits on `caged`, which is declared `internal: true` — no default
-  route is present under any gateway run, so the host-services section is skipped and
-  prints `ok` (assets/verify-egress.sh:53-55).
+- `GW` is derived from the container's default route (assets/verify-egress.sh:50,
+  **corrected** from :52) and the workspace container sits on `caged`, which is declared
+  `internal: true` — no default route is present under any gateway run, so the
+  host-services section is skipped and prints `ok` (assets/verify-egress.sh:51-52,
+  **corrected** from :53-55).
 
 ## Rejected approaches
 
@@ -151,7 +167,8 @@ that it is not re-proposed.
 - **Making `verify-egress` the default `--probe` command** — the script asserts the
   restricted posture, expecting `gateway-denied` from `example.com`, `registry.npmjs.org`,
   `github.com`, `raw.githubusercontent.com` and `pastebin.com`
-  (assets/verify-egress.sh:31-38), while `--probe` forces permissive egress
+  (assets/verify-egress.sh:29-36, **corrected** from :31-38), while `--probe` forces
+  permissive egress
   (src/main.rs:70). Under a probe all five return `allowed:200`, producing five FAILs and a
   non-zero exit from a script behaving correctly.
 - **Selecting a self-test mode from the absence of a prompt and `--teleport`** — inferring
@@ -173,7 +190,9 @@ that it is not re-proposed.
 
 ### P1 — distinguish an absent gateway from an exited one
 
-Addresses D1.
+Addresses D1. **Landed**, taking the first of the two options offered: `proxy_container`
+gained a `Scope` parameter (src/egress.rs:123-128) rather than a second function calling
+`podman inspect`, so liveness costs one podman call rather than two.
 
 - `egress::proxy_container` gains a running-only variant, or a second function reporting
   liveness through `podman inspect -f '{{.State.Running}}'`, so that `ps -q` semantics
@@ -192,7 +211,10 @@ Addresses D1.
 
 ### P2 — carry the run's outcome into the report
 
-Addresses D3.
+Addresses D3. **Landed**, with one refinement: the exit code reaches `probe::report` as a
+`probe::RunEnd` (src/probe.rs:38) rather than as an `Option<i32>`, because
+`wait_with_timeout` already returned `None` for both a stopped run and an unstartable one
+and those qualify an empty log differently.
 
 - `podman::wait_with_timeout` returns the exit code together with the elapsed duration
   (src/podman.rs:119-137), which is a widening of the return type over a value already
@@ -209,7 +231,8 @@ Addresses D3.
 
 ### P3 — parse both target forms
 
-Addresses D2.
+Addresses D2. **Landed** as `probe::target_host` (src/probe.rs:110-123), with the fixtures
+this section names.
 
 - The host extraction in `tally` (src/probe.rs:56) is replaced by a named function taking a
   squid target and returning `Option<&str>`, so that the cases are enumerable in tests
@@ -225,7 +248,14 @@ Addresses D2.
 
 ### P4 — continuous integration
 
-Addresses D7, and establishes the acceptance gate for P1 through P3.
+Addresses D7, and establishes the acceptance gate for P1 through P3. **Landed and
+unexecuted**: the workflow is written and has never run, while its two commands were run
+by hand — `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` locally, and
+`squid -k parse` inside an image built from `assets/Dockerfile.proxy` against the fragment
+for each of the six selections. Two additions beyond this section: the job also parses
+`assets/squid.permissive.conf`, which every probe mounts and which carries no include line,
+and `examples/allow-fragment.rs` emits the fragment so the check reads `allow::fragment`'s
+output rather than a fixture.
 
 - A workflow at `.github/workflows/ci.yml` runs `cargo test`, `cargo clippy -- -D warnings`
   and `cargo fmt --check` on push and pull request.
@@ -239,7 +269,7 @@ Addresses D7, and establishes the acceptance gate for P1 through P3.
 
 ### P5 — make `--probe` and `--allow` conflict
 
-Addresses D4.
+Addresses D4. **Landed** as `conflicts("--no-gateway", "--allow")` (src/cli.rs:93).
 
 - `--probe` declares `conflicts("--allow")` alongside its existing
   `conflicts("--no-gateway")` (src/cli.rs:87) — the probe mounts the permissive
@@ -249,7 +279,11 @@ Addresses D4.
 ### P6 — `--self-test` as an explicit flag
 
 Addresses the absence of a positive control, without the defects of the rejected
-`verify-egress` default.
+`verify-egress` default. **Landed** (src/cli.rs:104, src/probe.rs:65-84,
+src/main.rs:279-294). Two additions beyond this section: a `NoTraffic` verdict under
+`--self-test` prints text naming the harness rather than the client (src/probe.rs:231-239),
+and the egress log header records `mode=self-test` so the mode's two requests are
+distinguishable from a session's own traffic in the log file.
 
 - `--self-test` requires `--probe` and replaces the container's entrypoint with a command
   issuing two requests through the gateway: one to `api.anthropic.com` and one to
@@ -266,7 +300,8 @@ Addresses the absence of a positive control, without the defects of the rejected
 
 ### P7 — detect `include` and `includeIf` in `--git`
 
-Addresses D5.
+Addresses D5. **Landed** (src/host.rs:159-171), matching on the section header rather than
+the `path` key, because git permits a section's keys on the header's own line.
 
 - `host::gitconfig_credential_warnings` (src/host.rs:141) reports the presence of an
   `include` or `includeIf` directive as a named warning — the mounted file is then known to
@@ -279,7 +314,7 @@ Addresses D5.
 
 ### P8 — remove or wire `allow::BASE`
 
-Addresses D6.
+Addresses D6. **Landed** by deletion, the smaller of the two options.
 
 - `allow::BASE` (src/allow.rs:23) is deleted, or `assets/squid.conf` is generated such that
   its `anthropic_api` acl derives from `BASE` — a constant with no reader and a duplicate in
@@ -289,7 +324,7 @@ Addresses D6.
 
 ### P9 — bind the host-services listener from the runner
 
-Addresses D8. Deferred, and recorded so the manual step is not treated as permanent.
+Addresses D8. **Deferred**, and recorded so the manual step is not treated as permanent.
 
 - A `std::net::TcpListener` bound on port 8765 in the runner for the duration of a
   `--no-gateway` verify run removes the `python3 -m http.server 8765` instruction at
@@ -316,23 +351,39 @@ Addresses D8. Deferred, and recorded so the manual step is not treated as perman
 
 ## Verification
 
+What this section prescribed, and what was reached:
+
 - P3, P5, P7 and P8 are verifiable by `cargo test` with no podman — P3's fixtures, P5's
   parse failure on a conflicting pair, P7's warning text over an inline configuration
-  string, and P8's compilation.
+  string, and P8's compilation. **All four are covered**; 77 tests pass, with clippy and
+  fmt clean.
 - P1 and P2 are unit-testable at the `probe::report` boundary by supplying a squid `FATAL:`
   log with a false liveness flag, and a short elapsed duration with a non-zero exit code,
-  and asserting the verdict — the podman interaction remains untested.
+  and asserting the verdict — the podman interaction remains untested. **Both are covered
+  at that boundary, and the podman interaction is additionally covered against a stub
+  `podman` on `PATH`** (tests/end_to_end.rs), which asserts the compose command lines, the
+  report, the generated fragment and the egress log without a container runtime.
 - P4 is verifiable only in CI, and P4's second job is the first thing in this repository to
-  establish that a generated `allow.conf` loads.
-- P6 is verifiable only against real podman.
-- No item in this document has been run against real podman, real squid, or real Claude
-  Code, matching the "Not verified" position of the journal entries it follows.
+  establish that a generated `allow.conf` loads. **The job has not run; its check was run
+  by hand under docker and all six selections parse under squid 6.9.** `squid -k parse`
+  exits 1 on an undefined acl reference and on an unrecognised directive, and exits 0 on
+  an empty acl, a hyphenated acl name and a truncated `http_access` line — the job catches
+  the fragment defects that stop squid starting, not every defect.
+- P6 is verifiable only against real podman. **Unchanged: `--self-test` has produced no
+  verdict.** Its argv construction is asserted against the stub.
+- No item in this document has been run against real podman or real Claude Code. **D1 was
+  reproduced against real squid under docker**: a proxy mounting a fragment that references
+  an undefined acl exits 1, logs `FATAL: Bungled /etc/squid/conf.d/allow.conf line 1`, is
+  absent from `ps -q` and present in `ps -aq`.
 
 ## Open questions
 
 - Whether `podman compose up -d proxy` returns non-zero when squid exits during
   configuration parsing, which decides whether P1 needs a pre-run refusal in
-  `start_gateway` (src/main.rs:145-147) in addition to the report-time verdict.
+  `start_gateway` (src/main.rs:145-147) in addition to the report-time verdict. **Still
+  open, with one data point**: `docker compose up -d proxy` returns 0 for a proxy whose
+  squid exits 1 immediately afterwards, so under docker compose a pre-run refusal has
+  nothing to read. No pre-run refusal is implemented.
 - Whether `--teleport=ID` is accepted as spelled by the installed Claude Code, which remains
   inferred from a changelog and unobserved.
 - Whether the `anthropic-auth` group's `.claude.ai` and `.claude.com` domain forms are

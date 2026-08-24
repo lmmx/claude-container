@@ -11,6 +11,7 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use claude_container::{assets, cli, compose, egress, host, mounts, podman, precondition, probe};
 
@@ -131,15 +132,28 @@ fn main() -> ExitCode {
         squid_allow: allow_fragment.display().to_string(),
     };
 
-    let claude_args = claude_command_line(&args, &mounts);
+    // --self-test replaces the entrypoint rather than appending to it: the service's
+    // entrypoint is `claude --dangerously-skip-permissions`, and the mode exists to take
+    // the client out of the question by making the requests itself.
+    let (entrypoint, run_args) = if args.self_test {
+        (Some("/bin/sh"), probe::self_test_argv())
+    } else {
+        (None, claude_command_line(&args, &mounts))
+    };
 
     let session = egress::Session::new(
         egress_mode,
-        if headless { "headless" } else { "interactive" },
+        if args.self_test {
+            "self-test"
+        } else if headless {
+            "headless"
+        } else {
+            "interactive"
+        },
         &workspace,
         if args.ro_workspace { "ro" } else { "rw" },
         &mounts,
-        &claude_args,
+        &run_args,
     );
 
     if gateway {
@@ -149,30 +163,45 @@ fn main() -> ExitCode {
         println!("MODE: HEADLESS");
     }
 
-    let status = if args.probe {
+    // How the run ended is carried rather than reduced to an exit status here: the
+    // probe's report is qualified by it, because a command that failed on its own
+    // produced no proxy traffic for a reason the proxy cannot report.
+    let (end, elapsed) = if args.probe {
         run_probe(
             &env,
             &plan.files,
             args.build,
-            &claude_args,
+            entrypoint,
+            &run_args,
             args.probe_timeout,
         )
     } else {
-        run_claude(&env, &plan.files, args.build, &claude_args)
+        (
+            run_claude(&env, &plan.files, args.build, entrypoint, &run_args),
+            Duration::ZERO,
+        )
     };
 
+    // Liveness is read before teardown, so the verdict describes the gateway's state at
+    // report time rather than the emptiness of a tally.
     if args.probe {
-        print!("{}", probe::report(&egress::proxy_logs(&env)));
+        let outcome = probe::Outcome {
+            gateway_running: egress::proxy_running(&env),
+            end,
+            elapsed,
+            self_test: args.self_test,
+        };
+        print!("{}", probe::report(&egress::proxy_logs(&env), &outcome));
     }
 
     if gateway {
         egress::teardown(&env, &plan.files, &session);
     }
 
-    match status {
-        Some(0) => ExitCode::SUCCESS,
-        Some(c) => ExitCode::from(c.clamp(0, 255) as u8),
-        None => ExitCode::FAILURE,
+    match end {
+        probe::RunEnd::Exited(0) => ExitCode::SUCCESS,
+        probe::RunEnd::Exited(c) => ExitCode::from(c.clamp(0, 255) as u8),
+        probe::RunEnd::Deadline | probe::RunEnd::NotRun => ExitCode::FAILURE,
     }
 }
 
@@ -218,28 +247,36 @@ fn run_probe(
     env: &podman::Env,
     files: &[PathBuf],
     build: bool,
-    claude_args: &[String],
+    entrypoint: Option<&str>,
+    run_args: &[String],
     timeout_secs: u64,
-) -> Option<i32> {
-    let mut cmd = podman::compose(env, files, &compose_run_args(build, claude_args));
+) -> (probe::RunEnd, Duration) {
+    let mut cmd = podman::compose(env, files, &compose_run_args(build, entrypoint, run_args));
     match cmd.spawn() {
         Ok(mut child) => {
-            let r =
-                podman::wait_with_timeout(&mut child, std::time::Duration::from_secs(timeout_secs));
-            if r.is_none() {
-                eprintln!("\nprobe: stopped after {timeout_secs}s");
+            let (code, elapsed) =
+                podman::wait_with_timeout(&mut child, Duration::from_secs(timeout_secs));
+            match code {
+                Some(c) => (probe::RunEnd::Exited(c), elapsed),
+                None => {
+                    eprintln!("\nprobe: stopped after {timeout_secs}s");
+                    (probe::RunEnd::Deadline, elapsed)
+                }
             }
-            r
         }
         Err(e) => {
             eprintln!("ERROR: could not run podman: {e}");
-            None
+            (probe::RunEnd::NotRun, Duration::ZERO)
         }
     }
 }
 
 /// The `podman compose ... run` argument list shared by both run paths.
-fn compose_run_args(build: bool, claude_args: &[String]) -> Vec<String> {
+///
+/// An entrypoint override goes before the service name, where compose's own flags live;
+/// everything after it is the command, which compose appends to whichever entrypoint is
+/// in force.
+fn compose_run_args(build: bool, entrypoint: Option<&str>, run_args: &[String]) -> Vec<String> {
     let mut a: Vec<String> = ["--in-pod", "false", "run", "--rm"]
         .iter()
         .map(|s| s.to_string())
@@ -247,8 +284,12 @@ fn compose_run_args(build: bool, claude_args: &[String]) -> Vec<String> {
     if build {
         a.push("--build".into());
     }
+    if let Some(e) = entrypoint {
+        a.push("--entrypoint".into());
+        a.push(e.into());
+    }
     a.push("claude-auth-workspace".into());
-    a.extend(claude_args.iter().cloned());
+    a.extend(run_args.iter().cloned());
     a
 }
 
@@ -271,13 +312,14 @@ fn run_claude(
     env: &podman::Env,
     files: &[PathBuf],
     build: bool,
-    claude_args: &[String],
-) -> Option<i32> {
-    match podman::compose(env, files, &compose_run_args(build, claude_args)).status() {
-        Ok(s) => s.code().or(Some(1)),
+    entrypoint: Option<&str>,
+    run_args: &[String],
+) -> probe::RunEnd {
+    match podman::compose(env, files, &compose_run_args(build, entrypoint, run_args)).status() {
+        Ok(s) => probe::RunEnd::Exited(s.code().unwrap_or(1)),
         Err(e) => {
             eprintln!("ERROR: could not run podman: {e}");
-            None
+            probe::RunEnd::NotRun
         }
     }
 }
