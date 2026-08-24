@@ -155,6 +155,11 @@ judged on its own merits, separately, and later.
 
 ## Sequence
 
+Step 1 is superseded by `2026-08-24-teleport-git-allowlist.md`, which obtained teleport's
+requirements from `anthropics/claude-code`'s shipped changelog instead of from a diagnostic
+run — reading the artifact found a defect in this repository's argv construction that a
+network diagnosis would not have surfaced, because the defect was not in the network.
+
 1. **Diagnose teleport** with `-n` and the egress log. Decides whether idea two exists.
 2. **Git tier 1** — mount `~/.gitconfig` read-only so local commits work. No boundary change.
 3. **Decide git networking on evidence** — allowlist if public read suffices; sidecar if push is
