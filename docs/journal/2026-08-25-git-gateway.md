@@ -35,9 +35,10 @@
   operations, push refusal, repository scoping, and injection via trailing commands, second
   arguments, backticks, `$(...)`, newlines, unquoted paths and traversal
 - `assets/git-policy-test.sh` passes 21 of 21 in the development container
-- `cargo check --release` completes on the crate, `cargo clippy` emits no warnings, and
-  `cargo fmt` reformatted `src/allow.rs`, `src/assets.rs`, `src/cli.rs`, `src/gitgateway.rs`,
-  `src/main.rs` and `tests/cli.rs`
+- `cargo check --all-targets`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt` and
+  `cargo test` complete on the crate
+- `gitgateway::Session` derives no `Debug`, and the test for a missing key destructures the
+  result rather than calling `unwrap_err`, which would require one (gitgateway.rs:330-337)
 - `.github/workflows/ci.yml:26-38` runs `git-policy-test.sh` and `sshd -t` against the
   built sidecar image as a job separate from the Rust one
 - `assets/Dockerfile.gitgateway` obtains GitHub's host key with `ssh-keyscan` at build time
@@ -77,13 +78,16 @@
 
 ## Missing
 
-- `cargo test` has not run against this entry's code, so the 8 unit tests in
-  `src/gitgateway.rs`, the 3 in `src/allow.rs` covering `with_github_implied`, and the 5
-  added to `tests/cli.rs` are unexecuted
-- The development container carries no cargo, rustc or rustup — `cargo check --release`,
-  `cargo clippy` and `cargo fmt` ran on the host instead
+- The development container carries no cargo, rustc or rustup — every cargo invocation in
+  this entry ran on the host
 - No container image in this entry has been built, and no `podman compose` invocation has
   run against the `git-gateway` service
+- No git operation has crossed the sidecar: `git-policy` has run against a stub `ssh` and
+  against no real one
+- `--probe` declares `conflicts("--allow")` and declares no conflict with `--github`,
+  which implies the `github` group at run time rather than at parse time (cli.rs:141-146,
+  main.rs:72) — a `--probe --github` run writes a fragment the mounted
+  `squid.permissive.conf` carries no `include` line to reach
 - The `openssh-server=9.7_p1-r4` and `openssh-client-default=9.7_p1-r4` pins in
   `assets/Dockerfile.gitgateway:6-8` follow the pinning style of `assets/Dockerfile.proxy`
   and have not been checked against `apk policy` for `alpine:3.20`
