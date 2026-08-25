@@ -62,6 +62,17 @@
   on the generated `authorized_keys` and 0600 on the generated client key and ssh_config
 - `egress::teardown` appends the `git-gateway` container's log after the proxy's under one
   header, separated by a `--- git-gateway ---` line, before running `down` (egress.rs:81-110)
+- The first sidecar log read through that path recorded `Server listening on 0.0.0.0 port
+  2222`, `User gitgw not allowed because account is locked`, `Connection closed by invalid
+  user gitgw`, and `cleanup_exit: kill(8): Operation not permitted`
+- `assets/Dockerfile.gitgateway:40-49` rewrites the `gitgw` shadow password field to `*`
+  after `adduser -D` writes `!`, and fails the build when the field is not `*` — OpenSSH
+  reads a leading `!` as a locked account and refuses before consulting `authorized_keys`
+- Every `Permission denied (publickey)` observed before that change was reported against a
+  key sshd did not reach, so the 0644 mode on `authorized_keys` is unverified by any
+  authentication that got as far as reading it
+- `assets/compose.gitgateway.yml:22-25` adds `KILL` to the sidecar's capabilities, which
+  sshd needs to signal a privilege-separation child already running as another uid
 - `podman logs claude-container_git-gateway_1` after a session reports no such container:
   `egress::teardown` runs `compose down`, and a removed container's log is removed with it
 - The `Bind to port 22` log was readable because `require_serving` calls `host::fail`, which

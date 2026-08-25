@@ -19,7 +19,10 @@ services:
     # capability this image would grant it beyond binding a port above 1024 in its own
     # namespace.
     cap_drop: [ALL]
-    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, SYS_CHROOT]
+    # KILL because sshd signals a privilege-separation child that is already running as
+    # another uid, which a root without capabilities may not do: the sidecar logged
+    # `cleanup_exit: kill(8): Operation not permitted` on every closed connection.
+    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, SYS_CHROOT, KILL]
     security_opt:
       - no-new-privileges:true
     pids_limit: 256
