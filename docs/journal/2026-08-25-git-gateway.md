@@ -11,9 +11,13 @@
   default, since a default value counts as present for `requires` (cli.rs:105-130)
 - `--github` conflicts with `--no-gateway`, which drops the compose layer declaring the
   `caged` network the sidecar attaches to (cli.rs:95-101)
-- `assets/compose.gitgateway.yml` declares a `git-gateway` service on `caged` and `egress`,
-  mounting the host SSH key at `/run/secrets/git-key` and the generated `authorized_keys`
-  at `/etc/ssh/authorized/authorized_keys`, both read-only
+- `assets/compose.gitgateway.yml` declares `caged` and `egress` networks at the top level,
+  and declares a `git-gateway` service on both networks, mounting the host SSH key at
+  `/run/secrets/git-key` and the generated `authorized_keys` at
+  `/etc/ssh/authorized/authorized_keys`, both read-only
+- `assets/compose.gitgateway.yml` declares the `claude-auth-workspace` service on the
+  `caged` network, enabling DNS resolution of `git-gateway` by service name within the
+  workspace container (compose.gitgateway.yml:7-44)
 - The `git-gateway` service definition carries no volume, environment variable or socket
   reaching `claude-auth-workspace` — the workspace's three mounts in that file are the
   generated client key, the generated ssh_config and the generated url rewrite
@@ -78,6 +82,8 @@
 
 ## Missing
 
+- The Rust binary carries a libc requirement incompatible with the host system — `target/release/claude-container` requires `GLIBC_2.39`, which is not available — rebuilding requires `cargo`, which is not available on the host
+- The `claude-auth-workspace` service in `compose.gitgateway.yml` did not declare membership in the `caged` network, preventing DNS resolution of `git-gateway` by service name — fixed by adding `networks: [caged]` at line 44
 - The development container carries no cargo, rustc or rustup — every cargo invocation in
   this entry ran on the host
 - No container image in this entry has been built, and no `podman compose` invocation has

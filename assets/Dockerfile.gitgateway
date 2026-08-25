@@ -4,8 +4,8 @@ FROM alpine:3.20
 # one. Pinned for the same reason squid is: an unpinned install is the thing a container is
 # meant to contain.
 RUN apk add --no-cache \
-      openssh-server=9.7_p1-r4 \
-      openssh-client-default=9.7_p1-r4 \
+      openssh-server=9.7_p1-r5 \
+      openssh-client-default=9.7_p1-r5 \
  && mkdir -p /run/sshd /etc/ssh/authorized
 
 # GitHub's SSH host key, so the outbound hop verifies rather than trusts on first use.
