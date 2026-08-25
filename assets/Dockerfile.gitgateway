@@ -33,7 +33,8 @@ RUN ssh-keyscan -t ed25519 github.com > /etc/ssh/github_known_hosts 2>/dev/null 
 # account sshd drops into: the boundary is only worth anything if the thing being gated
 # cannot rewrite the gate.
 COPY git-policy /usr/local/bin/git-policy
-RUN chmod 0555 /usr/local/bin/git-policy
+COPY git-gateway-entrypoint /usr/local/bin/git-gateway-entrypoint
+RUN chmod 0555 /usr/local/bin/git-policy /usr/local/bin/git-gateway-entrypoint
 
 # The account the workspace authenticates as.
 #
@@ -63,4 +64,6 @@ RUN ssh-keygen -A
 
 EXPOSE 2222
 
-CMD ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/sshd_config"]
+# Not sshd directly: the entrypoint files the run's policy where the forced command can read
+# it before execing sshd, since sshd will not pass this container's environment to a session.
+CMD ["/usr/local/bin/git-gateway-entrypoint"]

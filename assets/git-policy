@@ -18,7 +18,41 @@ set -eu
 
 KNOWN_HOSTS=${GIT_GATEWAY_KNOWN_HOSTS:-/etc/ssh/github_known_hosts}
 KEY=${GIT_GATEWAY_KEY:-/run/secrets/git-key}
-UPSTREAM=${GIT_GATEWAY_UPSTREAM:-git@github.com}
+
+# The policy this run is held to, which does not arrive in the environment.
+#
+# sshd builds a session's environment rather than passing its own, so the compose variables
+# that carry the policy reach pid 1 and stop there. The entrypoint writes them to a file on
+# its way to becoming sshd, and they are read back here per request.
+#
+# `sed`, never `.` or `eval`: the repository list came from the command line of the run, and
+# sourcing it would be the eval this file is written without. The environment is still
+# consulted as a fallback, which is what the test suite drives and what a `podman run` of
+# this image by hand would set; it cannot be reached by the workspace, since `restrict` and
+# `PermitUserEnvironment no` leave the client no way to set a variable on this session.
+POLICY=${GIT_GATEWAY_POLICY:-/run/git-gateway.env}
+
+policy() {
+    filed=''
+    if [ -r "$POLICY" ]; then
+        filed=$(sed -n "s/^$1=//p" "$POLICY" | head -n 1)
+    fi
+    if [ -n "$filed" ]; then
+        printf '%s' "$filed"
+        return
+    fi
+    # Spelled out rather than looked up through `eval`, which this file does not use.
+    case "$1" in
+        GIT_GATEWAY_PUSH) printf '%s' "${GIT_GATEWAY_PUSH:-}" ;;
+        GIT_GATEWAY_REPOS) printf '%s' "${GIT_GATEWAY_REPOS:-}" ;;
+        GIT_GATEWAY_UPSTREAM) printf '%s' "${GIT_GATEWAY_UPSTREAM:-}" ;;
+    esac
+}
+
+PUSH=$(policy GIT_GATEWAY_PUSH)
+REPOS=$(policy GIT_GATEWAY_REPOS)
+UPSTREAM=$(policy GIT_GATEWAY_UPSTREAM)
+UPSTREAM=${UPSTREAM:-git@github.com}
 
 log() {
     printf '%s git-gateway %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
@@ -73,15 +107,15 @@ norm=${norm%.git}
 
 # ---- policy ----
 
-if [ "$access" = write ] && [ "${GIT_GATEWAY_PUSH:-0}" != "1" ]; then
-    deny "push-disabled ${norm}" "push refused: this run started without --git-gateway=push"
+if [ "$access" = write ] && [ "${PUSH:-0}" != "1" ]; then
+    deny "push-disabled ${norm}" "push refused: this run started without --github=push"
 fi
 
 # An empty allowlist means every repository the key reaches, which is the weaker default and
 # is reported as such by the runner rather than hidden here.
-if [ -n "${GIT_GATEWAY_REPOS:-}" ]; then
+if [ -n "${REPOS:-}" ]; then
     permitted=0
-    for r in $GIT_GATEWAY_REPOS; do
+    for r in $REPOS; do
         r=${r#/}
         r=${r%.git}
         if [ "$r" = "$norm" ]; then

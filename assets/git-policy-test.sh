@@ -88,5 +88,28 @@ run "scope survives spelling"     allow "git-upload-pack 'lmmx/repo'" \
 run "missing key refused"         deny  "git-upload-pack '/lmmx/repo.git'" \
     GIT_GATEWAY_PUSH=0 GIT_GATEWAY_KEY=/nonexistent
 
+# ---- the policy file ----
+#
+# The cases above drive the environment, which is the fallback. In the sidecar the
+# environment is empty by the time this runs -- sshd builds a session one rather than passing
+# its own -- so the file is the path that actually decides, and it is asserted with the
+# environment unset the way the forced command finds it.
+printf 'GIT_GATEWAY_PUSH=1\nGIT_GATEWAY_REPOS=lmmx/repo\n' >"$tmp/policy.push"
+printf 'GIT_GATEWAY_PUSH=0\nGIT_GATEWAY_REPOS=lmmx/repo\n' >"$tmp/policy.read"
+
+run "file carries push"           allow "git-receive-pack '/lmmx/repo.git'" \
+    GIT_GATEWAY_POLICY="$tmp/policy.push"
+run "file refuses push"           deny  "git-receive-pack '/lmmx/repo.git'" \
+    GIT_GATEWAY_POLICY="$tmp/policy.read"
+run "file scopes repositories"    deny  "git-upload-pack '/lmmx/secret.git'" \
+    GIT_GATEWAY_POLICY="$tmp/policy.read"
+run "file permits its repository" allow "git-upload-pack '/lmmx/repo.git'" \
+    GIT_GATEWAY_POLICY="$tmp/policy.read"
+
+# The failure this file exists to prevent: with no policy reachable at all, a push is refused
+# and an unnamed repository is not silently permitted by an allowlist that evaluated empty.
+run "no policy refuses push"      deny  "git-receive-pack '/lmmx/repo.git'" \
+    GIT_GATEWAY_POLICY=/nonexistent
+
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

@@ -79,6 +79,27 @@
 - `assets/Dockerfile.gitgateway:40-48` gives `gitgw` `/bin/sh`, since the shell is what execs
   the forced command rather than a boundary — `ForceCommand` in `sshd_gitgateway.conf:31`
   and `restrict,command=` in the generated `authorized_keys` are what replace the request
+- A run after that change reached `git-policy`, which refused the push naming the flag and
+  refused `ssh git-gateway git-upload-pack lmmx/scratch-repo-pub.git` as `malformed-request`
+  — a shell consumed the quotes git sends, and the request reaching the gate was two bare
+  words rather than one single-quoted argument
+- sshd builds a session's environment rather than passing its own, so the `GIT_GATEWAY_*`
+  variables `compose.gitgateway.yml:36-38` set reached pid 1 and no further — `git-policy`
+  read an unset `GIT_GATEWAY_PUSH` as `0` and refused the push of a run started with
+  `--github=push`
+- The same absence made `git-policy:82`'s `-n` test fail, so the repository allowlist was
+  skipped rather than applied: a `--git-repo` run reached every repository its key reaches
+- `assets/git-gateway-entrypoint` writes `GIT_GATEWAY_PUSH`, `GIT_GATEWAY_REPOS` and
+  `GIT_GATEWAY_UPSTREAM` to `/run/git-gateway.env` at 0444 root-owned, strips newlines from
+  the values, and execs sshd — `assets/Dockerfile.gitgateway:56-58` runs it as `CMD`
+- `git-policy` reads the policy through `sed` from `${GIT_GATEWAY_POLICY:-/run/git-gateway.env}`
+  and falls back to the environment per key, without `.` or `eval` (git-policy:19-45)
+- The environment fallback is unreachable from the workspace: `restrict` in the generated
+  `authorized_keys` and `PermitUserEnvironment no` in `sshd_gitgateway.conf:39` leave a
+  client no way to set a variable on the session
+- `assets/git-policy:76` names `--github=push` in its refusal, which is the implemented flag
+- `assets/git-policy-test.sh` runs 26 cases, five of which drive `GIT_GATEWAY_POLICY` with
+  the environment unset, and passes 26 of 26 in the development container
 - `assets/compose.gitgateway.yml:22-25` adds `KILL` to the sidecar's capabilities, which
   sshd needs to signal a privilege-separation child already running as another uid
 - `podman logs claude-container_git-gateway_1` after a session reports no such container:

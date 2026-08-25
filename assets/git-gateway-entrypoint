@@ -1,0 +1,30 @@
+#!/bin/sh
+# What pid 1 does before becoming sshd.
+#
+# The sidecar's policy arrives as compose environment variables, and sshd hands a session a
+# freshly built environment rather than its own: everything but TZ and the SSH_* it sets
+# itself is dropped. So the policy reaches this process and, without this file, goes no
+# further -- git-policy would read an unset GIT_GATEWAY_PUSH as "no push" and, worse, an
+# unset GIT_GATEWAY_REPOS as "every repository", which is a boundary failing open.
+#
+# Written where the forced command can read it and nothing can edit it: root owns it, 0444.
+# The account sshd drops to has to read it on every request, and must not be able to rewrite
+# the rules it is being held to.
+set -eu
+
+umask 022
+
+# Newlines stripped rather than escaped: the file is one key per line, and a value carrying
+# a newline would become a second line that sed would read as another key.
+line() {
+    printf '%s=%s\n' "$1" "$(printf '%s' "$2" | tr -d '\n')"
+}
+
+{
+    line GIT_GATEWAY_PUSH "${GIT_GATEWAY_PUSH:-0}"
+    line GIT_GATEWAY_REPOS "${GIT_GATEWAY_REPOS:-}"
+    line GIT_GATEWAY_UPSTREAM "${GIT_GATEWAY_UPSTREAM:-git@github.com}"
+} > /run/git-gateway.env
+chmod 0444 /run/git-gateway.env
+
+exec /usr/sbin/sshd -D -e -f /etc/ssh/sshd_config
