@@ -183,6 +183,11 @@ Corrections applied to `docs/plans/2026-08-24-probe-trustworthiness.md`:
 
 ## Not verified
 
+This section is superseded by `2026-08-25-probe-verification.md`, which records the first
+runs against rootless podman and real Claude Code — `--self-test`, the entrypoint
+override, the `--probe` verdicts and the teleport session id spelling are all verified
+there, and two defects this entry does not know about were found by those runs.
+
 Nothing here has run against podman, against a real Claude Code, or against a gateway
 carrying a session's traffic. Specifically:
 
@@ -212,3 +217,41 @@ carrying a session's traffic. Specifically:
 - P9 is not implemented, so `assets/verify-egress.sh` still instructs the operator to run
   `python3 -m http.server 8765` (assets/verify-egress.sh:7-8) and its host-services
   section is still skipped under any gateway run.
+
+## Current State
+
+- `probe::report` takes the log, the gateway's liveness and the run's outcome, and returns
+  one of `GATEWAY DID NOT START`, `NO PROXY TRAFFIC`, `SOME REQUESTS WERE DENIED` and
+  `ALL REQUESTS PERMITTED` (src/probe.rs:187).
+- `egress::proxy_container` takes a `Scope`, so `podman ps -q` and `podman ps -aq`
+  semantics are both reachable (src/egress.rs:123-128).
+- `probe::target_host` resolves a CONNECT target and an absolute-URL target to the same
+  host, and excludes `-` and `error:...` (src/probe.rs:110-123).
+- `--self-test` requires `--probe` and replaces the entrypoint with two `curl` requests
+  (src/cli.rs:104, src/probe.rs:65-84).
+- `--probe` conflicts with `--allow` and with `--no-gateway` (src/cli.rs:93).
+- `host::gitconfig_credential_warnings` names an `include` or `includeIf` section with its
+  line number (src/host.rs:159-171).
+- `.github/workflows/ci.yml` declares a test/clippy/fmt job and a `squid -k parse` job.
+- 77 tests pass with clippy and fmt clean.
+
+## Stubbed
+
+- `.github/workflows/ci.yml` exists and has never executed, its two jobs' commands having
+  been run by hand instead.
+
+## Missing
+
+- No pre-run refusal exists in `start_gateway` for a gateway whose squid exits after
+  container creation (src/main.rs:297-309).
+- P9 is not implemented: no `TcpListener` is bound by the runner, so
+  `assets/verify-egress.sh:7-8` still instructs the operator to start a listener.
+- `allow::fragment` output is validated by CI only, with no test in the crate asserting
+  that squid loads it.
+
+## Divergence
+
+- `docs/journal/2026-08-24-teleport-git-allowlist.md` states that squid ACL names cannot
+  contain hyphens; squid 6.9 parses and starts with `acl cc-bad dstdomain .example.com`.
+- `docs/journal/2026-08-24-teleport-git-allowlist.md` reports 51 tests passing under a
+  `.cargo` patch overlay; a normal `cargo test` on this branch runs 77.

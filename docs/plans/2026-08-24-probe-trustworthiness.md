@@ -13,8 +13,9 @@ integration in the repository.
 ## Status
 
 P1 through P8 are implemented; P9 is not. `docs/journal/2026-08-24-probe-hardening.md`
-records what the code does as a result, what was run against a real squid, and what
-remains unrun. Each planned change below carries the status it reached and any deviation
+records what the code does as a result, and `docs/journal/2026-08-25-probe-verification.md`
+records the first runs against rootless podman and real Claude Code, which verified the
+verdicts, answered two of the open questions below, and found two defects. Each planned change below carries the status it reached and any deviation
 from what this document prescribed. The file:line references in the defect sections were
 checked against the code as this document found it, and four corrections are marked
 **corrected** inline; the references in those sections still point at that code, not at the
@@ -378,18 +379,25 @@ What this section prescribed, and what was reached:
 
 ## Open questions
 
-- Whether `podman compose up -d proxy` returns non-zero when squid exits during
-  configuration parsing, which decides whether P1 needs a pre-run refusal in
-  `start_gateway` (src/main.rs:145-147) in addition to the report-time verdict. **Still
-  open, with one data point**: `docker compose up -d proxy` returns 0 for a proxy whose
-  squid exits 1 immediately afterwards, so under docker compose a pre-run refusal has
-  nothing to read. No pre-run refusal is implemented.
-- Whether `--teleport=ID` is accepted as spelled by the installed Claude Code, which remains
-  inferred from a changelog and unobserved.
+- ~~Whether `podman compose up -d proxy` returns non-zero when squid exits during
+  configuration parsing.~~ **Answered**: `podman compose up -d proxy` returns 0 for a
+  proxy whose squid exits 1 immediately afterwards, observed on podman-compose 1.6.0, so
+  `start_gateway` (src/main.rs:297-309) has nothing to refuse on and the report-time
+  verdict is the only detection point. P1 needs no pre-run half and none is implemented.
+- ~~Whether `--teleport=ID` is accepted as spelled by the installed Claude Code.~~
+  **Answered**: `--teleport=session_018L43gzqSmAJSLCWSsqdtAc` resumes a claude.ai session
+  inside the container, the id being the form the web session's `/teleport` hint prints.
 - Whether the `anthropic-auth` group's `.claude.ai` and `.claude.com` domain forms are
   retained, or narrowed to the `claude.ai platform.claude.com console.anthropic.com` hosts
   the baseline `assets/squid.conf` acl names — the group is broader than the acl it
   supersedes and the README documents the broader form as the settled posture.
 - Whether a concurrent `claude-container` session sharing the compose project name places
   its traffic in a probe's tally, which would attribute another session's requests to the
-  probed run.
+  probed run. A terminal closed on an interactive session has been observed leaving a
+  workspace container running under the shared project label, so the collision is
+  reachable without two sessions being started deliberately.
+- Why `podman logs` returns squid's `FATAL:` diagnostic for a proxy container started with
+  `podman run -d` and returns nothing on either stream for the compose-created proxy in
+  the same state, which decides whether the `GATEWAY DID NOT START` verdict can quote the
+  cause or has to be captured at gateway start instead. The log driver, the creation path
+  and the exit timing are each untested as the cause.
