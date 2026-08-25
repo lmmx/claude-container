@@ -4,6 +4,11 @@
 # it is a path out that the container it serves cannot rewrite. The workspace reaches it by
 # service name over SSH and holds only a key that is worthless off this network.
 
+networks:
+  caged:
+    internal: true
+  egress: {}
+
 services:
   git-gateway:
     build:
@@ -36,6 +41,7 @@ services:
       GIT_GATEWAY_UPSTREAM: ${CLAUDE_GIT_UPSTREAM:-git@github.com}
 
   claude-auth-workspace:
+    networks: [caged]
     volumes:
       # The throwaway key for the caged hop, and the ssh_config that routes github.com at
       # the sidecar. Neither is the credential; both are regenerated per run.
