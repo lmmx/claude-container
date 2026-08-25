@@ -47,6 +47,6 @@ COPY sshd_gitgateway.conf /etc/ssh/sshd_config
 
 RUN ssh-keygen -A
 
-EXPOSE 22
+EXPOSE 2222
 
 CMD ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/sshd_config"]
