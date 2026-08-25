@@ -165,6 +165,16 @@ claude-container --github ~/repo           # works with GitHub: clone, fetch, gh
 claude-container --github=push ~/repo      # and push
 ```
 
+Two flags narrow what `--github` opened, and both require it:
+
+```shell
+--git-repo lmmx/one-repo                   # only this repository, repeatable
+--git-key ~/.ssh/deploy_key                # this key instead of ~/.ssh/id_ed25519
+```
+
+`--git-repo` is the one worth reaching for by default with `=push`: it is the difference
+between "may push" and "may push *here*".
+
 `--git` mounts `~/.gitconfig` read-only, which is what `git commit` needs and all it needs
 — committing is offline.
 
@@ -212,6 +222,22 @@ authority: the workspace talks to the sidecar as its real endpoint.
 `sshd` there runs a forced command for every connection, so nothing the workspace sends is
 executed, and TCP, stream, agent and X11 forwarding are all off — an SSH channel is a
 general-purpose tunnel otherwise.
+
+A refusal reaches the agent in words, so a run that hits the boundary says so rather than
+looking like a network fault:
+
+```
+claude-container: push refused: this run started without --github=push
+claude-container: refused: lmmx/other is not among the repositories this run may reach
+```
+
+The decision behind each — `ALLOW read git-upload-pack lmmx/repo`, or the matching `DENY` —
+is written to the sidecar's log and filed in the egress log when the run ends. Reading it
+back is the way to confirm the narrowing did what you asked, which nothing else reports:
+
+```shell
+sed -n '/--- git-gateway ---/,$p' ~/.local/state/claude-container/egress.log
+```
 
 ### What it does not buy
 
