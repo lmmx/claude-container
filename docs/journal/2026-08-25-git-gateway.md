@@ -105,6 +105,12 @@
 - `assets/git-gateway-entrypoint` copies `/run/secrets/git-key` to `/run/git-key` as `gitgw`
   at 0400 while pid 1 is still root, and `git-policy:20-22` defaults `KEY` to that copy —
   the host file is the user's own `~/.ssh` key and is not re-permissioned
+- `assets/git-gateway-entrypoint` chmods before it chowns: `cap_drop: [ALL]` leaves root
+  without `CAP_FOWNER`, and the reverse order ended the container with
+  `chmod: /run/git-key: Operation not permitted`
+- The chmod-then-chown order is not covered by `git-policy-test.sh`, which stubs `chown`
+  and runs unprivileged, where either order succeeds
+- `main.rs:433-441` prints the cached-image hint only when the run did not pass `--build`
 - `assets/git-gateway-entrypoint` reads `GIT_GATEWAY_POLICY`, `GIT_GATEWAY_SSHD`,
   `GIT_GATEWAY_KEY_SRC` and `GIT_GATEWAY_KEY` as overrides, which is what lets the test suite
   run it outside a container

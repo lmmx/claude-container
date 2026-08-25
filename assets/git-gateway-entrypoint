@@ -45,10 +45,14 @@ chmod 0444 "$POLICY"
 # meant to use it.
 KEY_SRC=${GIT_GATEWAY_KEY_SRC:-/run/secrets/git-key}
 KEY_DST=${GIT_GATEWAY_KEY:-/run/git-key}
+# Mode before owner, and not the other way round: `cap_drop: [ALL]` leaves root without
+# CAP_FOWNER, which is what chmod on someone else's file needs. Root may always chmod a file
+# it still owns, and chown carries the mode across, so the same two calls succeed in this
+# order and fail in the other with `chmod: Operation not permitted`.
 if [ -e "$KEY_SRC" ]; then
     cp "$KEY_SRC" "$KEY_DST"
-    chown gitgw "$KEY_DST"
     chmod 0400 "$KEY_DST"
+    chown gitgw "$KEY_DST"
 fi
 
 exec "$SSHD" -D -e -f /etc/ssh/sshd_config

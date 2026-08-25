@@ -186,7 +186,7 @@ fn main() -> ExitCode {
     if !services.is_empty() {
         start_gateways(&env, &plan.files, args.build, &services);
         for s in &services {
-            require_serving(&env, s);
+            require_serving(&env, s, args.build);
         }
     }
     if headless {
@@ -418,7 +418,7 @@ fn start_gateways(env: &podman::Env, files: &[PathBuf], build: bool, services: &
 /// The settle interval is for exactly that failure: a container rejected by its own
 /// configuration is gone within milliseconds of the start that reported success, but not
 /// necessarily before this runs.
-fn require_serving(env: &podman::Env, service: &str) {
+fn require_serving(env: &podman::Env, service: &str, build: bool) {
     std::thread::sleep(Duration::from_millis(300));
     if egress::service_running(env, service) {
         return;
@@ -434,9 +434,14 @@ fn require_serving(env: &podman::Env, service: &str) {
     }
     // The sidecars bake their configuration rather than mounting it the way the proxy
     // mounts squid.conf, so an edit to one of those files reaches a container only through
-    // a rebuild -- and `up -d` reuses a cached image without saying that it did. A log
-    // describing configuration the asset no longer contains is that, every time.
-    eprintln!("       (a log disagreeing with the assets means a cached image: retry with --build)");
+    // a rebuild -- and `up -d` reuses a cached image without saying that it did. Not said
+    // to a run that already rebuilt, where it would misdescribe a log that does match the
+    // assets and send the reader back over ground they have covered.
+    if !build {
+        eprintln!(
+            "       (a log disagreeing with the assets means a cached image: retry with --build)"
+        );
+    }
     fail(format!(
         "{service} is not serving; the workspace would meet its absence as a DNS failure"
     ));
