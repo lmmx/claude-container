@@ -3,11 +3,8 @@
 # Same position as the proxy, for the same reason -- attached to `caged` and to `egress`, so
 # it is a path out that the container it serves cannot rewrite. The workspace reaches it by
 # service name over SSH and holds only a key that is worthless off this network.
-
-networks:
-  caged:
-    internal: true
-  egress: {}
+#
+# Networks are declared in compose.locked.yml and this file only adds services to them.
 
 services:
   git-gateway:
