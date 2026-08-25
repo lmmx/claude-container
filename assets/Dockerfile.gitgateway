@@ -37,7 +37,15 @@ RUN chmod 0555 /usr/local/bin/git-policy
 
 # The account the workspace authenticates as. No password, no shell worth having: every
 # session is replaced by the forced command before a shell would be reached.
+# `adduser -D` leaves `!` in the shadow password field, which OpenSSH reads as a locked
+# account and refuses before it consults a key at all -- "User gitgw not allowed because
+# account is locked", with no mention of the publickey that was never reached. `*` is the
+# spelling that means no password will ever match without also meaning locked, which is what
+# a key-only account wants. The grep makes a future base image that changes the field a build
+# failure rather than an authentication one.
 RUN adduser -D -H -s /sbin/nologin gitgw \
+ && sed -i 's/^gitgw:[^:]*:/gitgw:*:/' /etc/shadow \
+ && grep -q '^gitgw:\*:' /etc/shadow \
  && mkdir -p /home/gitgw/.ssh \
  && chown -R gitgw:gitgw /home/gitgw
 
