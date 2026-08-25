@@ -49,6 +49,17 @@
   reach the image that container was built from (egress.rs:162-168)
 - `main.rs:433` prints that a log disagreeing with the assets means a cached image and
   names `--build`
+- A `--build --github=push` run started both sidecars and failed its push with
+  `gitgw@git-gateway: Permission denied (publickey)`, which reports that the name resolved
+  on `caged`, that sshd answered on 2222, and that the workspace read the generated
+  ssh_config the `User gitgw` in that message comes from
+- `gitgateway::Session::prepare` writes `authorized_keys` through `write_readable` at 0644
+  and the client key and ssh_config through `write_private` at 0600 (gitgateway.rs:101-108)
+- sshd lowers itself to `gitgw` before opening `AuthorizedKeysFile`, and rootless podman
+  maps the invoking user to root inside the sidecar — a 0600 `authorized_keys` arrives owned
+  by root and unreadable by the account that opens it
+- `gitgateway::tests::the_generated_halves_carry_the_modes_their_readers_need` asserts 0644
+  on the generated `authorized_keys` and 0600 on the generated client key and ssh_config
 - `egress::service_running` and `egress::service_logs` take a service name, and
   `proxy_running` and `proxy_logs` call them with `"proxy"` (egress.rs:102-124)
 - The `git-gateway` service definition carries no volume, environment variable or socket

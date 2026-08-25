@@ -99,7 +99,7 @@ impl Session {
             .map_err(|e| format!("could not read the generated public key: {e}"))?;
 
         let authorized = dir.join("authorized_keys");
-        write_private(&authorized, &authorized_keys(pubkey.trim()))?;
+        write_readable(&authorized, &authorized_keys(pubkey.trim()))?;
 
         let ssh_config = dir.join("config");
         write_private(&ssh_config, &ssh_client_config())?;
@@ -245,6 +245,22 @@ fn write_private(path: &Path, body: &str) -> Result<(), String> {
     restrict(path, 0o600)
 }
 
+/// For the one generated file that is read by an account other than the one writing it.
+///
+/// sshd lowers itself to `gitgw` before opening `AuthorizedKeysFile`, which is what makes a
+/// root-squashed home directory fail to authenticate and what happens here for the same
+/// reason: rootless podman maps the invoking user to root inside the container, so a 0600
+/// file arrives owned by root and the account sshd drops to cannot read it. The contents are
+/// a public key and a forced command, neither of which is a secret.
+///
+/// 0644 rather than 0640: the group inside the sidecar is whatever the host uid maps onto,
+/// which is not a thing this program can name. Not writable by anyone but the owner, which
+/// is what `StrictModes` checks.
+fn write_readable(path: &Path, body: &str) -> Result<(), String> {
+    fs::write(path, body).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    restrict(path, 0o644)
+}
+
 #[cfg(unix)]
 fn restrict(path: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -321,6 +337,29 @@ mod tests {
             "{c}"
         );
         assert!(c.contains("User gitgw"), "{c}");
+    }
+
+    /// The private half stays shut and the public half opens, or the sidecar authenticates
+    /// nobody. Both halves are asserted together because the interesting failure is getting
+    /// the two the wrong way round.
+    #[cfg(unix)]
+    #[test]
+    fn the_generated_halves_carry_the_modes_their_readers_need() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if Command::new("ssh-keygen").arg("-?").output().is_err() {
+            return;
+        }
+        let fake_key = std::env::temp_dir().join(format!("cc-mode-key-{}", std::process::id()));
+        fs::write(&fake_key, "not-a-real-key\n").unwrap();
+        let s = Session::prepare(&fake_key, Access::Read, &[]).unwrap();
+
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&s.authorized), 0o644, "sshd reads this as gitgw");
+        assert_eq!(mode(&s.client_key), 0o600, "ssh refuses a readable private key");
+        assert_eq!(mode(&s.ssh_config), 0o600);
+
+        let _ = fs::remove_file(&fake_key);
     }
 
     #[test]
