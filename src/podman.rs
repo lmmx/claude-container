@@ -149,3 +149,26 @@ pub fn quiet(env: &Env, args: &[&str]) -> Option<String> {
     let out = c.output().ok()?;
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
+
+/// The same, with the container's stderr appended to its stdout.
+///
+/// `podman logs` relays a container's two streams to its own, so a caller reading only
+/// stdout loses everything the container wrote to stderr. For squid that is every
+/// diagnostic it produces: `assets/squid.conf` directs `access_log` at `stdio:/dev/stdout`
+/// and `cache_log` at `stdio:/dev/stderr`, so a proxy that refused its configuration says
+/// so entirely on the stream `quiet` discards -- which is the log the probe reports and
+/// the log a session is filed under.
+///
+/// The two streams are concatenated rather than interleaved, `std` having no way to
+/// preserve their relative order; the access lines arrive first and the diagnostics after.
+///
+/// The container id lookups keep `quiet`: a warning on stderr there would be read as part
+/// of the id.
+pub fn quiet_combined(env: &Env, args: &[&str]) -> Option<String> {
+    let mut c = base(env);
+    c.args(args).stdin(Stdio::null());
+    let out = c.output().ok()?;
+    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+    s.push_str(&String::from_utf8_lossy(&out.stderr));
+    Some(s)
+}

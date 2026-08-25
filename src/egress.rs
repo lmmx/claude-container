@@ -83,7 +83,7 @@ pub fn teardown(env: &Env, files: &[PathBuf], session: &Session) {
     let path = log_path();
     match proxy_container(env, Scope::Any) {
         Some(cid) => {
-            let logs = podman::quiet(env, &["logs", &cid]).unwrap_or_default();
+            let logs = podman::quiet_combined(env, &["logs", &cid]).unwrap_or_default();
             match append(&path, &session.header(), &logs) {
                 Ok(()) => eprintln!("egress log appended to {}", path.display()),
                 Err(e) => eprintln!("WARNING: could not write {}: {e}", path.display()),
@@ -101,7 +101,7 @@ pub fn teardown(env: &Env, files: &[PathBuf], session: &Session) {
 /// The proxy's log so far, for a caller that wants to read it rather than file it.
 pub fn proxy_logs(env: &Env) -> String {
     match proxy_container(env, Scope::Any) {
-        Some(cid) => podman::quiet(env, &["logs", &cid]).unwrap_or_default(),
+        Some(cid) => podman::quiet_combined(env, &["logs", &cid]).unwrap_or_default(),
         None => String::new(),
     }
 }

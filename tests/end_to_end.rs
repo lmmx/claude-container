@@ -26,6 +26,13 @@ struct Gateway {
     running: bool,
     /// What `podman logs` returns.
     log: &'static str,
+    /// Whether the container wrote it to stderr rather than stdout.
+    ///
+    /// Squid splits the two: `access_log` goes to `stdio:/dev/stdout` and `cache_log`,
+    /// which carries every diagnostic including the `FATAL:` line naming a configuration
+    /// it refused, to `stdio:/dev/stderr`. A reader of stdout alone sees a dead proxy as
+    /// silent.
+    on_stderr: bool,
 }
 
 impl Harness {
@@ -54,7 +61,7 @@ printf '%s\n' "$*" >> "$STUB_ARGV"
 case "$1 $2" in
   "ps -q")  [ "$STUB_RUNNING" = "1" ] && echo proxy0123 ;;
   "ps -aq") echo proxy0123 ;;
-  "logs "*) cat "$STUB_LOG" ;;
+  "logs "*) if [ "$STUB_STDERR" = "1" ]; then cat "$STUB_LOG" >&2; else cat "$STUB_LOG"; fi ;;
   *)        exit "${STUB_RUN_EXIT:-0}" ;;
 esac
 exit 0
@@ -96,6 +103,7 @@ exit 0
             .env("STUB_ARGV", self.path("argv"))
             .env("STUB_LOG", &log)
             .env("STUB_RUNNING", if gateway.running { "1" } else { "0" })
+            .env("STUB_STDERR", if gateway.on_stderr { "1" } else { "0" })
             .output()
             .expect("the runner should start")
     }
@@ -120,7 +128,11 @@ const FATAL: &str = "FATAL: Bungled /etc/squid/conf.d/allow.conf line 4: http_ac
 
 /// The gateway that served the run, which is the ordinary case.
 fn serving(log: &'static str) -> Gateway {
-    Gateway { running: true, log }
+    Gateway {
+        running: true,
+        log,
+        on_stderr: false,
+    }
 }
 
 #[test]
@@ -162,9 +174,13 @@ fn a_gateway_that_exited_is_named_rather_than_the_client() {
     // `podman logs` returns the diagnostic rather than an access log.
     let h = Harness::new("dead");
     let out = h.run(
+        // On stderr, as squid writes it: reading stdout alone reports the proxy as
+        // having said nothing, which is the log that names the cause being discarded a
+        // second time.
         Gateway {
             running: false,
             log: FATAL,
+            on_stderr: true,
         },
         &["--probe", &h.workspace()],
     );
