@@ -17,7 +17,9 @@
 set -eu
 
 KNOWN_HOSTS=${GIT_GATEWAY_KNOWN_HOSTS:-/etc/ssh/github_known_hosts}
-KEY=${GIT_GATEWAY_KEY:-/run/secrets/git-key}
+# Not the mount at /run/secrets/git-key, which arrives root-owned and 0600 and which this
+# account cannot open. The entrypoint copies it here as gitgw before sshd starts.
+KEY=${GIT_GATEWAY_KEY:-/run/git-key}
 
 # The policy this run is held to, which does not arrive in the environment.
 #

@@ -111,5 +111,44 @@ run "file permits its repository" allow "git-upload-pack '/lmmx/repo.git'" \
 run "no policy refuses push"      deny  "git-receive-pack '/lmmx/repo.git'" \
     GIT_GATEWAY_POLICY=/nonexistent
 
+# ---- the entrypoint's half of the handoff ----
+#
+# The two halves agree on a file format that nothing else checks: the entrypoint writes it as
+# pid 1 and the forced command reads it per request, and a disagreement between them is a
+# policy that silently reads as absent. Run together, with the environment cleared the way
+# sshd clears it, so the file is the only thing carrying the decision.
+entry=$here/git-gateway-entrypoint
+printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/chown"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/sshd-stub"
+chmod +x "$tmp/bin/chown" "$tmp/bin/sshd-stub"
+echo "pretend-key" >"$tmp/src-key"
+
+PATH=$tmp/bin:$PATH GIT_GATEWAY_POLICY=$tmp/written.env GIT_GATEWAY_SSHD=$tmp/bin/sshd-stub \
+    GIT_GATEWAY_KEY_SRC=$tmp/src-key GIT_GATEWAY_KEY=$tmp/copied-key \
+    GIT_GATEWAY_PUSH=1 GIT_GATEWAY_REPOS="lmmx/repo" \
+    sh "$entry"
+
+# run() passes assignments through `env`, which leaves the rest of the environment in place;
+# these two go through `env -i` instead, since the point is that nothing but the file speaks.
+entry_run() {
+    name=$1 expect=$2 cmd=$3
+    out=$(env -i PATH="$tmp/bin:/usr/bin:/bin" \
+        GIT_GATEWAY_POLICY="$tmp/written.env" GIT_GATEWAY_KEY="$tmp/copied-key" \
+        GIT_GATEWAY_KNOWN_HOSTS="$tmp/known_hosts" \
+        SSH_ORIGINAL_COMMAND="$cmd" sh "$policy" 2>&1) && rc=0 || rc=$?
+    if { [ "$expect" = allow ] && [ "$rc" = 0 ]; } || { [ "$expect" = deny ] && [ "$rc" != 0 ]; }
+    then
+        pass=$((pass + 1))
+        return
+    fi
+    fail=$((fail + 1))
+    printf 'FAIL  %-46s (expected %s, rc=%s)\n      %s\n' "$name" "$expect" "$rc" "$out"
+}
+
+[ -r "$tmp/copied-key" ] && pass=$((pass + 1)) || {
+    fail=$((fail + 1)); printf 'FAIL  %s\n' "the entrypoint leaves a readable credential"; }
+entry_run "written policy carries push"   allow "git-receive-pack 'lmmx/repo.git'"
+entry_run "written policy scopes repos"   deny  "git-receive-pack 'lmmx/other.git'"
+
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

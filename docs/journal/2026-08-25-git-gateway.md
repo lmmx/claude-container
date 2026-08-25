@@ -98,8 +98,20 @@
   `authorized_keys` and `PermitUserEnvironment no` in `sshd_gitgateway.conf:39` leave a
   client no way to set a variable on the session
 - `assets/git-policy:76` names `--github=push` in its refusal, which is the implemented flag
-- `assets/git-policy-test.sh` runs 26 cases, five of which drive `GIT_GATEWAY_POLICY` with
-  the environment unset, and passes 26 of 26 in the development container
+- A run after the policy file was added reached `[ -r "$KEY" ]` and denied `no-key`, so the
+  operation and repository checks passed on values read from the file
+- The mount at `/run/secrets/git-key` arrives root-owned and 0600 — rootless podman maps the
+  invoking user to root, and the host key is 0600 — and `git-policy` runs as `gitgw`
+- `assets/git-gateway-entrypoint` copies `/run/secrets/git-key` to `/run/git-key` as `gitgw`
+  at 0400 while pid 1 is still root, and `git-policy:20-22` defaults `KEY` to that copy —
+  the host file is the user's own `~/.ssh` key and is not re-permissioned
+- `assets/git-gateway-entrypoint` reads `GIT_GATEWAY_POLICY`, `GIT_GATEWAY_SSHD`,
+  `GIT_GATEWAY_KEY_SRC` and `GIT_GATEWAY_KEY` as overrides, which is what lets the test suite
+  run it outside a container
+- `assets/git-policy-test.sh` runs 29 cases and passes 29 of 29 in the development
+  container: five drive `GIT_GATEWAY_POLICY` with the environment unset, and three run
+  `git-gateway-entrypoint` and then `git-policy` under `env -i`, which is the handoff no
+  other check covers
 - `assets/compose.gitgateway.yml:22-25` adds `KILL` to the sidecar's capabilities, which
   sshd needs to signal a privilege-separation child already running as another uid
 - `podman logs claude-container_git-gateway_1` after a session reports no such container:

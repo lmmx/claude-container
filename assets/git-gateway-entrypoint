@@ -14,6 +14,11 @@ set -eu
 
 umask 022
 
+# The same default git-policy reads, and the same override, so a test can drive both halves
+# at a path it owns rather than at one only pid 1 can write.
+POLICY=${GIT_GATEWAY_POLICY:-/run/git-gateway.env}
+SSHD=${GIT_GATEWAY_SSHD:-/usr/sbin/sshd}
+
 # Newlines stripped rather than escaped: the file is one key per line, and a value carrying
 # a newline would become a second line that sed would read as another key.
 line() {
@@ -24,7 +29,26 @@ line() {
     line GIT_GATEWAY_PUSH "${GIT_GATEWAY_PUSH:-0}"
     line GIT_GATEWAY_REPOS "${GIT_GATEWAY_REPOS:-}"
     line GIT_GATEWAY_UPSTREAM "${GIT_GATEWAY_UPSTREAM:-git@github.com}"
-} > /run/git-gateway.env
-chmod 0444 /run/git-gateway.env
+} > "$POLICY"
+chmod 0444 "$POLICY"
 
-exec /usr/sbin/sshd -D -e -f /etc/ssh/sshd_config
+# The credential, placed where the account that uses it can read it.
+#
+# The mount arrives owned by root: rootless podman maps the invoking user to root inside the
+# container, and the host's key is 0600, so the `gitgw` that git-policy runs as cannot open
+# it. The host file is the user's own ~/.ssh key and is not this program's to re-permission,
+# so the copy is made here instead, while pid 1 is still root and before sshd exists to drop
+# privileges.
+#
+# 0400 and owned by gitgw. The copy does not leave this container, which is the one component
+# that holds the credential by design; what it must not be is unreadable by the only process
+# meant to use it.
+KEY_SRC=${GIT_GATEWAY_KEY_SRC:-/run/secrets/git-key}
+KEY_DST=${GIT_GATEWAY_KEY:-/run/git-key}
+if [ -e "$KEY_SRC" ]; then
+    cp "$KEY_SRC" "$KEY_DST"
+    chown gitgw "$KEY_DST"
+    chmod 0400 "$KEY_DST"
+fi
+
+exec "$SSHD" -D -e -f /etc/ssh/sshd_config
