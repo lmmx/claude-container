@@ -78,18 +78,36 @@ impl Session {
     }
 }
 
-/// Capture the proxy's logs under a header, then bring the stack down.
+/// Capture what the sidecars logged under a header, then bring the stack down.
+///
+/// `down` removes the containers, and a removed container's log goes with it. Anything not
+/// read here is not readable afterwards -- which is why a `podman logs` run after a session
+/// reports no such container rather than reporting what went wrong during it.
 pub fn teardown(env: &Env, files: &[PathBuf], session: &Session) {
     let path = log_path();
-    match proxy_container(env, Scope::Any) {
-        Some(cid) => {
-            let logs = podman::quiet_combined(env, &["logs", &cid]).unwrap_or_default();
-            match append(&path, &session.header(), &logs) {
-                Ok(()) => eprintln!("egress log appended to {}", path.display()),
-                Err(e) => eprintln!("WARNING: could not write {}: {e}", path.display()),
-            }
+    let mut body = match proxy_container(env, Scope::Any) {
+        Some(cid) => podman::quiet_combined(env, &["logs", &cid]).unwrap_or_default(),
+        None => {
+            eprintln!("WARNING: no proxy container found to log");
+            String::new()
         }
-        None => eprintln!("WARNING: no proxy container found to log"),
+    };
+
+    // The sidecar's own account of the run, which is where an authentication that failed
+    // inside it is described. Filed under the same header as the proxy's, since both
+    // describe one session and neither survives the `down` below.
+    let sidecar = service_logs(env, crate::gitgateway::SERVICE);
+    if !sidecar.trim().is_empty() {
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(&format!("--- {} ---\n", crate::gitgateway::SERVICE));
+        body.push_str(&sidecar);
+    }
+
+    match append(&path, &session.header(), &body) {
+        Ok(()) => eprintln!("egress log appended to {}", path.display()),
+        Err(e) => eprintln!("WARNING: could not write {}: {e}", path.display()),
     }
 
     let _ = podman::compose(env, files, &["down"])

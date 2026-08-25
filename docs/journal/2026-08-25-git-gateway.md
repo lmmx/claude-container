@@ -60,6 +60,12 @@
   by root and unreadable by the account that opens it
 - `gitgateway::tests::the_generated_halves_carry_the_modes_their_readers_need` asserts 0644
   on the generated `authorized_keys` and 0600 on the generated client key and ssh_config
+- `egress::teardown` appends the `git-gateway` container's log after the proxy's under one
+  header, separated by a `--- git-gateway ---` line, before running `down` (egress.rs:81-110)
+- `podman logs claude-container_git-gateway_1` after a session reports no such container:
+  `egress::teardown` runs `compose down`, and a removed container's log is removed with it
+- The `Bind to port 22` log was readable because `require_serving` calls `host::fail`, which
+  exits before the teardown that would have removed the container holding it
 - `egress::service_running` and `egress::service_logs` take a service name, and
   `proxy_running` and `proxy_logs` call them with `"proxy"` (egress.rs:102-124)
 - The `git-gateway` service definition carries no volume, environment variable or socket
