@@ -108,6 +108,39 @@ impl Assets {
             self.compose_file("squid.permissive.conf")
         }
     }
+
+    /// Write this run's `--allow` fragment and return where it landed.
+    ///
+    /// Written unconditionally: the baseline includes the path whether or not any group
+    /// was opted in, and squid refuses to start on a missing include.
+    pub fn write_allow_fragment(&self, selected: &[String]) -> PathBuf {
+        let path = self.dir.join("allow.conf");
+        if let Err(e) = fs::write(&path, crate::allow::fragment(selected)) {
+            fail(format!("could not write {}: {e}", path.display()));
+        }
+        path
+    }
+
+    /// Warn when the user's own baseline predates the include and would silently ignore
+    /// the groups they just asked for.
+    pub fn warn_if_fragment_unreachable(&self, selected: &[String]) {
+        if selected.is_empty() {
+            return;
+        }
+        let Ok(conf) = fs::read_to_string(&self.squid_conf) else {
+            return;
+        };
+        if crate::allow::baseline_includes_fragment(&conf) {
+            return;
+        }
+        eprintln!(
+            "WARNING: --allow was given, but {} does not include the generated",
+            self.squid_conf.display()
+        );
+        eprintln!("         fragment, so the groups would have no effect. Add this line above");
+        eprintln!("         the `http_access deny` rules:");
+        eprintln!("             {}", crate::allow::INCLUDE_LINE);
+    }
 }
 
 /// Copy the default allowlist into the config directory the first time, and never again.

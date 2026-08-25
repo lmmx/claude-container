@@ -73,7 +73,8 @@ claude-container ~/some/project
 
 Log in with the code-paste flow — there is no browser in the container. Once logged in,
 comment out the two `anthropic_auth` lines in `~/.config/claude-container/squid.conf` so
-the allowlist is one hostname.
+the allowlist is one hostname. From then on, reach those hosts deliberately and per run
+with `--allow anthropic-auth` rather than leaving them open.
 
 That file is seeded from the built-in default on first run and never overwritten, and it
 is mounted into the gateway rather than baked into its image — so an edit takes effect on
@@ -101,6 +102,116 @@ network mode.
 ```shell
 claude-container -p 'Count the files in this directory, excluding .git. Reply with only the number.' ~/repo
 ```
+
+## Opening hosts
+
+`api.anthropic.com` is always permitted. Everything else is an opt-in group:
+
+| Group | Opens | For |
+| --- | --- | --- |
+| `anthropic-auth` | `.claude.ai`, `.claude.com`, `console.anthropic.com` | login, cloud sessions, `--teleport`, `--rc` |
+| `github` | `.github.com`, `.githubusercontent.com` | clone, fetch, push, the API, releases |
+| `npm` | `.npmjs.org`, `.npmjs.com` | installing packages in the workspace |
+| `telemetry` | `.statsig.com`, `statsig.anthropic.com`, `.sentry.io` | what the container otherwise disables |
+
+```shell
+claude-container --allow github --allow npm ~/repo
+```
+
+The `github`, `npm` and `telemetry` sets are Anthropic's own devcontainer allowlist
+(`.devcontainer/init-firewall.sh` in `anthropics/claude-code`), which is the nearest thing
+to an authoritative answer for what Claude Code reaches for.
+
+Groups are compiled into a fragment that your `squid.conf` includes, so your file stays
+yours and is never rewritten. A `squid.conf` seeded before this feature existed has no
+`include` line; the runner detects that and prints the line to add rather than silently
+opening nothing.
+
+**A group permits a destination, not an operation.** Squid relays a CONNECT tunnel
+opaquely, so `--allow github` permits pushes and gist creation exactly as much as it
+permits clones. See [Known limits](#known-limits).
+
+## Git
+
+`--git` mounts `~/.gitconfig` read-only, which is what `git commit` needs and all it
+needs — committing is offline. Network git is a separate decision: add `--allow github`.
+
+```shell
+claude-container --git ~/repo                     # commit locally, no network
+claude-container --git --allow github ~/repo      # and clone/fetch/push
+```
+
+The mount is read-only, but read access is the point: if your gitconfig carries a
+credential helper or a URL with an embedded token, the agent can read it. The runner says
+so before it starts. It is your file and your call, but it should be a call rather than a
+surprise.
+
+One file is mounted, and git resolves `include` and `includeIf` against paths that are
+not. A configuration keeping its identity behind `[includeIf "gitdir:~/work/"]` therefore
+reaches the container without the `user.email` that `git commit` needs, so the runner
+names the directive and its line number rather than letting the commit fail inside the
+container.
+
+## Probing
+
+When something fails, three causes look identical from the terminal: a host that was
+denied, a host that was allowed where the failure was elsewhere, and traffic that never
+reached the proxy at all. `--probe` distinguishes them in one command.
+
+```shell
+claude-container --probe --teleport=SESSION_ID ~/repo
+```
+
+It forces permissive egress and headless mode, runs under a deadline
+(`--probe-timeout`, default 60s), tears down, and digests the proxy log:
+
+```
+  HOST                                      ALLOWED   DENIED
+  api.anthropic.com                               1        0
+  claude.ai                                       1        0
+
+  verdict: ALL REQUESTS PERMITTED
+```
+
+The verdict that matters most is `NO PROXY TRAFFIC`. It means the client never used the
+gateway, so no allowlist change can help — a client ignoring `HTTPS_PROXY`, or a transport
+the proxy cannot carry, or an inbound connection that `internal: true` forbids by
+construction.
+
+That verdict is qualified by the run's own outcome, and never printed for a failure it
+does not fit. A gateway that is no longer running when the log is read reports `GATEWAY
+DID NOT START` with squid's output verbatim, because a squid that exited while parsing
+its configuration writes a `FATAL:` line and no access lines at all. A command that exited
+non-zero in under a second explains an empty log by itself, and the report says so instead
+of accusing the client.
+
+`podman logs` has been observed returning nothing for a compose-created proxy that exited
+immediately, while returning the same squid's output in full when the container is started
+with `podman run` — so `GATEWAY DID NOT START` sometimes arrives with no diagnostic under
+it. The report says which case it is rather than pointing at an empty block, and names the
+command that reads the cause directly:
+
+```shell
+podman run --rm -v ~/.config/claude-container/squid.conf:/etc/squid/squid.conf:ro \
+  localhost/claude-container_proxy squid -k parse -f /etc/squid/squid.conf
+```
+
+`--probe` mounts the permissive configuration, which carries no `include` line, so it
+conflicts with `--allow`: a group named alongside it could not take effect.
+
+### A positive control
+
+`--self-test` replaces the entrypoint with two `curl` requests, one to `api.anthropic.com`
+and one to `example.com`, both permitted under the permissive egress a probe mounts.
+
+```shell
+claude-container --probe --self-test ~/repo
+```
+
+`ALL REQUESTS PERMITTED` naming exactly those two hosts means the gateway, the proxy
+environment and the log path all work, which is what makes a probe of a real command
+readable. Anything else is the harness rather than a client, because `curl` reads
+`HTTPS_PROXY`.
 
 ## Directories
 
@@ -162,10 +273,15 @@ whether `abc123` happens to exist — which the shell version did, making the pa
 on the machine it ran on. `-r=abc123 ~/repo` resumes that session; `-r ~/repo` opens the
 picker.
 
-`--cloud`, `--teleport` and `--rc` need `claude.ai`, which the restricted allowlist drops
-once you comment out the `anthropic_auth` lines after login; the runner warns when you
-combine them. `--rc` may also want inbound connectivity, which `internal: true` forbids
-by construction.
+`--cloud`, `--teleport` and `--rc` need `claude.ai`: pass `--allow anthropic-auth`. The
+runner warns when you combine them with the restricted allowlist. `--rc` may also want
+inbound connectivity, which `internal: true` forbids by construction.
+
+`--teleport` takes a session id with `=`, as `--resume` does: Claude Code documents it as
+`claude --teleport <session id>`. It also checks preconditions before doing anything — a
+dirty git tree, a session that does not exist, a checkout pointing at a different repo —
+so a teleport that fails is not necessarily a network problem. Pair it with `--git`, and
+use `--probe` to tell the cases apart.
 
 `-n` is the container's, not Claude's — Claude Code uses `-n` for `--name`. Use
 `-- --name foo` for that.
@@ -232,6 +348,8 @@ writes out at run time.
 | `src/egress.rs` | The log header, the proxy's logs, teardown. |
 | `src/host.rs` | SELinux, cgroup delegation, XDG paths. |
 | `src/assets.rs` | Embedding the stack below, and writing it out. |
+| `src/allow.rs` | Named host groups and the squid fragment they compile to. |
+| `src/probe.rs` | Reading the proxy log back as a verdict. |
 | `src/precondition.rs` | `--precondition`: proves `internal: true` is honoured. |
 | `assets/compose.yml` | Base: build, mounts, workspace, entrypoint, hardening. |
 | `assets/compose.locked.yml` | Adds the internal network, the gateway, proxy env vars. |
@@ -241,6 +359,8 @@ writes out at run time.
 | `assets/squid.conf` | Default allowlist, seeded into `~/.config/claude-container/`. |
 | `assets/squid.permissive.conf` | Permit-all, for measurement. |
 | `assets/verify-egress.sh` | Tests the allowlist and the route separately. |
+| `examples/allow-fragment.rs` | Prints the fragment a selection compiles to, for CI. |
+| `.github/workflows/ci.yml` | Tests, clippy, fmt, and `squid -k parse` on the fragment. |
 
 There is no `compose.permissive.yml` any more: the gateway mounts whichever allowlist the
 mode selects, so swapping it needs no extra layer.
@@ -261,6 +381,13 @@ Config is kept out of your host Claude install: `~/.claude-container.json` and
   threat model. Mounting `~/code` read-only puts every `.env`, `.npmrc` and stray key
   under it in scope, and with `-n` that is a live path out. Mount the specific repo,
   never the parent. `verify-egress` scans the mounted trees for secret-shaped filenames.
+- **An opened group is opened for everything.** `--allow github` permits a TLS tunnel to
+  GitHub; squid cannot see whether what flows through it is `git fetch`, `git push`, or an
+  API call creating a public gist. Operation-level control needs a credential-holding
+  sidecar that terminates TLS itself, which this does not yet have.
+- **`--git` exposes the file, not just the identity.** The mount is read-only, so the
+  agent cannot change your gitconfig — but it can read it, including any credential helper
+  or embedded token. The runner warns; it does not refuse.
 - **Concurrent sessions share one compose project.** The project name is the constant
   `claude-container`, so two sessions at once share a gateway: the first to exit tears
   down the other's proxy and attributes its traffic to the wrong session in the log. Fix
@@ -268,8 +395,17 @@ Config is kept out of your host Claude install: `~/.claude-container.json` and
   yet.
 - **Only `SIGINT` is handled.** The runner ignores it so that Ctrl-C reaches Claude Code
   and the gateway is still torn down and logged afterwards, which is what the shell
-  version got from its `INT` trap. A `SIGTERM` or `SIGKILL` to the runner still leaves the
-  proxy running.
+  version got from its `INT` trap. A `SIGTERM` or `SIGKILL` to the runner leaves both the
+  proxy and the workspace container running: a terminal closed on an interactive session
+  has been observed leaving a workspace container up for as long as the session was
+  forgotten, since `--rm` on `podman compose run` only fires on an orderly exit. Clear
+  them with
+  `podman ps -a --filter label=io.podman.compose.project=claude-container -q | xargs -r podman rm -f`.
+- **A dead proxy does not always keep its log.** `podman logs` returns squid's `FATAL:`
+  diagnostic for a container started with `podman run`, and has been observed returning
+  nothing for the compose-created proxy in the same state, so `GATEWAY DID NOT START` can
+  arrive without the cause under it. The verdict is unaffected; only the explanation is
+  lost, and the report names the command that recovers it.
 
 ## Hardening
 

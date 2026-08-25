@@ -11,6 +11,7 @@
 //! splitting, mount resolution, the generated YAML, the log header -- can be tested
 //! without podman.
 
+pub mod allow;
 pub mod assets;
 pub mod cli;
 pub mod compose;
@@ -19,3 +20,4 @@ pub mod host;
 pub mod mounts;
 pub mod podman;
 pub mod precondition;
+pub mod probe;
