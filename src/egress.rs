@@ -100,10 +100,23 @@ pub fn teardown(env: &Env, files: &[PathBuf], session: &Session) {
 
 /// The proxy's log so far, for a caller that wants to read it rather than file it.
 pub fn proxy_logs(env: &Env) -> String {
-    match proxy_container(env, Scope::Any) {
+    service_logs(env, "proxy")
+}
+
+/// A service's log so far, whether or not its container is still running.
+///
+/// `Scope::Any` rather than `Scope::Running`, because the log worth reading is usually the
+/// one a container wrote on its way out.
+pub fn service_logs(env: &Env, service: &str) -> String {
+    match service_container(env, service, Scope::Any) {
         Some(cid) => podman::quiet_combined(env, &["logs", &cid]).unwrap_or_default(),
         None => String::new(),
     }
+}
+
+/// Whether a service's container is serving, rather than merely having been created.
+pub fn service_running(env: &Env, service: &str) -> bool {
+    service_container(env, service, Scope::Running).is_some()
 }
 
 /// Drop a gateway left over from an earlier session, so this run's allowlist is the one
@@ -137,7 +150,7 @@ pub fn replace_stale_proxy(env: &Env, files: &[PathBuf]) {
 /// tally alone cannot tell a client that ignored the proxy from a proxy that was never
 /// there to ignore.
 pub fn proxy_running(env: &Env) -> bool {
-    proxy_container(env, Scope::Running).is_some()
+    service_running(env, "proxy")
 }
 
 /// Which containers a lookup matches.

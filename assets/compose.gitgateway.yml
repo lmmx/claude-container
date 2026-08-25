@@ -38,7 +38,6 @@ services:
       GIT_GATEWAY_UPSTREAM: ${CLAUDE_GIT_UPSTREAM:-git@github.com}
 
   claude-auth-workspace:
-    networks: [caged]
     volumes:
       # The throwaway key for the caged hop, and the ssh_config that routes github.com at
       # the sidecar. Neither is the credential; both are regenerated per run.

@@ -11,13 +11,18 @@
   default, since a default value counts as present for `requires` (cli.rs:105-130)
 - `--github` conflicts with `--no-gateway`, which drops the compose layer declaring the
   `caged` network the sidecar attaches to (cli.rs:95-101)
-- `assets/compose.gitgateway.yml` declares `caged` and `egress` networks at the top level,
-  and declares a `git-gateway` service on both networks, mounting the host SSH key at
-  `/run/secrets/git-key` and the generated `authorized_keys` at
-  `/etc/ssh/authorized/authorized_keys`, both read-only
-- `assets/compose.gitgateway.yml` declares the `claude-auth-workspace` service on the
-  `caged` network, enabling DNS resolution of `git-gateway` by service name within the
-  workspace container (compose.gitgateway.yml:7-44)
+- `assets/compose.gitgateway.yml` declares a `git-gateway` service on `caged` and `egress`,
+  mounting the host SSH key at `/run/secrets/git-key` and the generated `authorized_keys`
+  at `/etc/ssh/authorized/authorized_keys`, both read-only
+- `assets/compose.gitgateway.yml` declares no networks and adds `claude-auth-workspace` to
+  none: `compose.locked.yml:1-4` declares `caged` and `compose.locked.yml:21-22` puts the
+  workspace on it, and `--github` conflicts with `--no-gateway`, so that layer is present
+  whenever this one is
+- `main.rs:186-191` checks each sidecar named to `up -d` is still running 300ms later and
+  exits with that container's log when it is not — `podman compose up -d` reports on
+  starting a container rather than on what it did next
+- `egress::service_running` and `egress::service_logs` take a service name, and
+  `proxy_running` and `proxy_logs` call them with `"proxy"` (egress.rs:102-124)
 - The `git-gateway` service definition carries no volume, environment variable or socket
   reaching `claude-auth-workspace` — the workspace's three mounts in that file are the
   generated client key, the generated ssh_config and the generated url rewrite
@@ -82,10 +87,22 @@
 
 ## Missing
 
-- The Rust binary carries a libc requirement incompatible with the host system — `target/release/claude-container` requires `GLIBC_2.39`, which is not available — rebuilding requires `cargo`, which is not available on the host
-- The `claude-auth-workspace` service in `compose.gitgateway.yml` did not declare membership in the `caged` network, preventing DNS resolution of `git-gateway` by service name — fixed by adding `networks: [caged]` at line 44
+- A `--github=push` run against `~/lab/scratch-repo-pub` reached the workspace and failed
+  its first push with `ssh: Could not resolve hostname git-gateway`, which reports that no
+  running container held that name on `caged` rather than anything about the credential
+- The same run reached `api.anthropic.com` through squid at `proxy:3128`, so name
+  resolution on `caged` served the run that could not resolve `git-gateway`
+- No log from the `git-gateway` container of that run has been read, and which of the
+  sidecar's startup paths ended it is unidentified
+- `assets/sshd_gitgateway.conf:17` sets `ChallengeResponseAuthentication`, which OpenSSH
+  removed as an alias for `KbdInteractiveAuthentication`, and an unknown keyword ends sshd
+  at startup — `sshd -t` against the built image has not run
+- `assets/sshd_gitgateway.conf:8` sets `Port 22` and `compose.gitgateway.yml:20-21` drops
+  every capability without adding `NET_BIND_SERVICE`, while the comment above that
+  `cap_add` records the port as one above 1024
 - The development container carries no cargo, rustc or rustup — every cargo invocation in
-  this entry ran on the host
+  this entry ran on the host, and `main.rs:415-437` and `egress.rs:102-124` have been
+  written without `cargo check` run over them
 - No container image in this entry has been built, and no `podman compose` invocation has
   run against the `git-gateway` service
 - No git operation has crossed the sidecar: `git-policy` has run against a stub `ssh` and

@@ -185,6 +185,9 @@ fn main() -> ExitCode {
     }
     if !services.is_empty() {
         start_gateways(&env, &plan.files, args.build, &services);
+        for s in &services {
+            require_serving(&env, s);
+        }
     }
     if headless {
         println!("MODE: HEADLESS");
@@ -400,6 +403,38 @@ fn start_gateways(env: &podman::Env, files: &[PathBuf], build: bool, services: &
         )),
         Err(e) => fail(format!("could not run podman: {e}")),
     }
+}
+
+/// Refuse to hand the workspace a sidecar that is not there, and say why in the sidecar's
+/// own words.
+///
+/// `up -d` reports on whether a container was started, not on what it did next. A sidecar
+/// that exits while reading its configuration therefore leaves a successful `up` behind, and
+/// the first thing to notice is the workspace some minutes later -- where the absence
+/// presents as a name that does not resolve, since only a running container is registered
+/// with the network's DNS. `ssh: Could not resolve hostname git-gateway` is what a dead
+/// sshd looks like from the other side, and it names the network rather than the fault.
+///
+/// The settle interval is for exactly that failure: a container rejected by its own
+/// configuration is gone within milliseconds of the start that reported success, but not
+/// necessarily before this runs.
+fn require_serving(env: &podman::Env, service: &str) {
+    std::thread::sleep(Duration::from_millis(300));
+    if egress::service_running(env, service) {
+        return;
+    }
+    eprintln!("FATAL: {service} was started and is no longer running. Its log:");
+    let logs = egress::service_logs(env, service);
+    if logs.trim().is_empty() {
+        eprintln!("    (empty)");
+    } else {
+        for line in logs.lines() {
+            eprintln!("    {line}");
+        }
+    }
+    fail(format!(
+        "{service} is not serving; the workspace would meet its absence as a DNS failure"
+    ));
 }
 
 fn run_claude(
