@@ -40,6 +40,15 @@
   `compose.gitgateway.yml`'s `cap_drop: [ALL]`, which is what refused the bind to 22
 - `gitgateway::tests::the_client_dials_the_port_the_sidecar_listens_on` reads
   `assets/sshd_gitgateway.conf` and asserts its `Port` line matches `gitgateway::PORT`
+- A run of the same command after `Port 2222` was written reported the same
+  `Bind to port 22` log, since `start_gateways` passes `--build` only when `--build` is
+  given and `podman compose up -d` reuses a cached image — `assets/sshd_gitgateway.conf`
+  reaches the sidecar through `COPY` in `assets/Dockerfile.gitgateway:46` rather than
+  through a mount
+- `egress::remove_stale_service` removes the container an earlier session left and does not
+  reach the image that container was built from (egress.rs:162-168)
+- `main.rs:433` prints that a log disagreeing with the assets means a cached image and
+  names `--build`
 - `egress::service_running` and `egress::service_logs` take a service name, and
   `proxy_running` and `proxy_logs` call them with `"proxy"` (egress.rs:102-124)
 - The `git-gateway` service definition carries no volume, environment variable or socket

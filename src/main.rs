@@ -432,6 +432,11 @@ fn require_serving(env: &podman::Env, service: &str) {
             eprintln!("    {line}");
         }
     }
+    // The sidecars bake their configuration rather than mounting it the way the proxy
+    // mounts squid.conf, so an edit to one of those files reaches a container only through
+    // a rebuild -- and `up -d` reuses a cached image without saying that it did. A log
+    // describing configuration the asset no longer contains is that, every time.
+    eprintln!("       (a log disagreeing with the assets means a cached image: retry with --build)");
     fail(format!(
         "{service} is not serving; the workspace would meet its absence as a DNS failure"
     ));
