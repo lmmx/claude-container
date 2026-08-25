@@ -1,0 +1,52 @@
+FROM alpine:3.20
+
+# openssh-server terminates the workspace's connection; openssh-client makes the outbound
+# one. Pinned for the same reason squid is: an unpinned install is the thing a container is
+# meant to contain.
+RUN apk add --no-cache \
+      openssh-server=9.7_p1-r4 \
+      openssh-client-default=9.7_p1-r4 \
+ && mkdir -p /run/sshd /etc/ssh/authorized
+
+# GitHub's SSH host key, so the outbound hop verifies rather than trusts on first use.
+#
+# Fetched at build time and NOT baked in from a literal here: a host key copied out of
+# documentation into a Dockerfile is a key nobody checked. The fingerprint is printed during
+# the build so it can be compared against the list GitHub publishes at
+# docs.github.com/en/authentication/keeping-your-account-secure/githubs-ssh-key-fingerprints
+#
+# Pass --build-arg GITHUB_SSH_FINGERPRINT=SHA256:... to make that comparison a build
+# failure rather than a thing to notice. See `claude-container --help`.
+ARG GITHUB_SSH_FINGERPRINT=""
+RUN ssh-keyscan -t ed25519 github.com > /etc/ssh/github_known_hosts 2>/dev/null \
+ && test -s /etc/ssh/github_known_hosts \
+ && fp=$(ssh-keygen -lf /etc/ssh/github_known_hosts | awk '{print $2}') \
+ && echo "github.com host key fingerprint: $fp" \
+ && if [ -n "$GITHUB_SSH_FINGERPRINT" ]; then \
+      [ "$fp" = "$GITHUB_SSH_FINGERPRINT" ] \
+        || { echo "FATAL: host key $fp does not match the pinned $GITHUB_SSH_FINGERPRINT" >&2; exit 1; }; \
+    else \
+      echo "NOTE: unpinned. Verify the fingerprint above against GitHub's published list."; \
+    fi
+
+# The forced command every request goes through. Owned by root and not writable by the
+# account sshd drops into: the boundary is only worth anything if the thing being gated
+# cannot rewrite the gate.
+COPY git-policy /usr/local/bin/git-policy
+RUN chmod 0555 /usr/local/bin/git-policy
+
+# The account the workspace authenticates as. No password, no shell worth having: every
+# session is replaced by the forced command before a shell would be reached.
+RUN adduser -D -H -s /sbin/nologin gitgw \
+ && mkdir -p /home/gitgw/.ssh \
+ && chown -R gitgw:gitgw /home/gitgw
+
+# authorized_keys is mounted at run time (the workspace's per-run public key) rather than
+# baked, so no image carries a key and a rebuild is not needed to rotate one.
+COPY sshd_gitgateway.conf /etc/ssh/sshd_config
+
+RUN ssh-keygen -A
+
+EXPOSE 22
+
+CMD ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/sshd_config"]

@@ -76,9 +76,14 @@ comment out the two `anthropic_auth` lines in `~/.config/claude-container/squid.
 the allowlist is one hostname. From then on, reach those hosts deliberately and per run
 with `--allow anthropic-auth` rather than leaving them open.
 
-That file is seeded from the built-in default on first run and never overwritten, and it
-is mounted into the gateway rather than baked into its image — so an edit takes effect on
-the next run, with no rebuild.
+That file is seeded from the built-in default on first run and holds your rules from then
+on: the only line the runner will ever add to it is the `include` that makes `--allow`
+work, and only when it is missing (see [Opening hosts](#opening-hosts)). It is mounted into
+the gateway rather than baked into its image, so an edit takes effect on the next run with
+no rebuild — provided no gateway is still up from a previous session, since squid reads its
+configuration only at startup. The runner replaces a leftover gateway when it changes the
+configuration itself; after editing by hand, clear one with
+`podman rm -f claude-container_proxy_1`.
 
 ## Modes
 
@@ -123,9 +128,27 @@ The `github`, `npm` and `telemetry` sets are Anthropic's own devcontainer allowl
 to an authoritative answer for what Claude Code reaches for.
 
 Groups are compiled into a fragment that your `squid.conf` includes, so your file stays
-yours and is never rewritten. A `squid.conf` seeded before this feature existed has no
-`include` line; the runner detects that and prints the line to add rather than silently
-opening nothing.
+yours: the runner writes the fragment, never your rules. A `squid.conf` seeded before this
+feature existed has no `include` line, and so would ignore every group while the run
+reported them as active. The runner repairs that on the first `--allow` — the line goes
+immediately above `http_access deny all`, your previous version is kept alongside as
+`squid.conf.bak`, and the edit is announced:
+
+```
+MIGRATED: added `include /etc/squid/conf.d/allow.conf` to ~/.config/claude-container/squid.conf
+          (it predated --allow; previous version at ~/.config/claude-container/squid.conf.bak)
+```
+
+The insertion point is the catch-all deny specifically, not the first deny of any kind:
+the baseline opens with `http_access deny CONNECT !SSL_ports`, and going above that would
+hoist the group allows over the port restriction and permit CONNECT to any port on a named
+host. Anything you wrote between the two still evaluates first, so a hand-written deny
+keeps beating a group opened here. A config with no `http_access deny all` to anchor
+against is left alone and reported, since guessing a position in someone else's allowlist
+is how a boundary gets weakened quietly.
+
+The line is plumbing rather than policy — it opens nothing by itself, and without it every
+group is inert.
 
 **A group permits a destination, not an operation.** Squid relays a CONNECT tunnel
 opaquely, so `--allow github` permits pushes and gist creation exactly as much as it
@@ -133,18 +156,90 @@ permits clones. See [Known limits](#known-limits).
 
 ## Git
 
-`--git` mounts `~/.gitconfig` read-only, which is what `git commit` needs and all it
-needs — committing is offline. Network git is a separate decision: add `--allow github`.
+Three states, one decision each:
 
 ```shell
-claude-container --git ~/repo                     # commit locally, no network
-claude-container --git --allow github ~/repo      # and clone/fetch/push
+claude-container ~/repo                    # no git at all
+claude-container --git ~/repo              # local commits, no network
+claude-container --github ~/repo           # works with GitHub: clone, fetch, gh
+claude-container --github=push ~/repo      # and push
 ```
 
-The mount is read-only, but read access is the point: if your gitconfig carries a
-credential helper or a URL with an embedded token, the agent can read it. The runner says
-so before it starts. It is your file and your call, but it should be a call rather than a
-surprise.
+`--git` mounts `~/.gitconfig` read-only, which is what `git commit` needs and all it needs
+— committing is offline.
+
+`--github` is the whole capability in one flag. It implies `--git` for the identity and
+`--allow github` for the hostnames `gh`, the API and release downloads need, and it starts
+the git sidecar that holds your SSH key. You do not have to assemble those three yourself.
+
+Everything the session is allowed to do is printed at startup:
+
+```
+ALLOW: github (in addition to api.anthropic.com)
+GIT: mounting /home/you/.gitconfig read-only
+GIT GATEWAY: /home/you/.ssh/id_ed25519 mounted into the sidecar only; the workspace cannot read it
+             fetch and clone permitted; push refused
+             any repository the key reaches (no --git-repo given)
+```
+
+### What the sidecar is for
+
+Putting a credential in the workspace gives the agent two things: the ability to *use* it,
+and the ability to *read* it. The second is the worse one — a token or key the agent can
+read is a token it can copy out through any open egress, and that copy outlives the
+session and works from anywhere.
+
+The sidecar separates them. Your key is mounted into that container and into nothing else;
+there is no mount, socket or environment variable carrying it into the workspace. The
+workspace holds a throwaway keypair, generated per run and deleted after, that opens one
+hop on an internal network and is worth nothing anywhere else.
+
+Because the sidecar terminates the connection, it also gets something squid cannot have.
+Squid sees a CONNECT tunnel to `github.com:443` and cannot tell a clone from a push from a
+gist full of your `.env`. Git names its operation in the SSH request — `git-upload-pack` is
+a fetch, `git-receive-pack` is a push — so the sidecar reads the operation and the
+repository from the request itself and decides. No TLS interception, no certificate
+authority: the workspace talks to the sidecar as its real endpoint.
+
+| | credential in the workspace | the sidecar |
+| --- | --- | --- |
+| agent can read the key | yes | **no** |
+| key survives the session if leaked | yes | **no** |
+| fetch and push distinguishable | no | **yes** |
+| restrictable to one repository | no | **yes** |
+| log says what happened | "a tunnel existed" | `ALLOW read git-upload-pack lmmx/repo` |
+
+`sshd` there runs a forced command for every connection, so nothing the workspace sends is
+executed, and TCP, stream, agent and X11 forwarding are all off — an SSH channel is a
+general-purpose tunnel otherwise.
+
+### What it does not buy
+
+**A permitted operation is still unrestricted in content.** With `=push` and a writable
+repository, the agent can commit anything in the workspace — including a `.env` it was
+never meant to publish — and the sidecar will carry it, because a push of secrets and a
+push of a fix are the same operation. Narrow it:
+
+```shell
+claude-container --github=push --git-repo lmmx/claude-container ~/repo
+```
+
+and prefer the read-only default when the session has no reason to write.
+
+**`gh` and the GitHub API are unaffected.** They speak HTTPS to `api.github.com` through
+squid with no credential, so private API calls do not work. `--teleport` is unchanged for
+the same reason. The sidecar carries git and nothing else.
+
+**The key must be unencrypted.** A container running non-interactively has nothing to
+answer a passphrase prompt with; the runner checks and refuses rather than failing at the
+first push. A GitHub deploy key scoped to one repository is the narrowest thing that works
+and is worth preferring over an account key. Name one with `--git-key`.
+
+With `--github` and no key at `~/.ssh/id_ed25519`, the run continues without the sidecar
+and says so: public clone and fetch over HTTPS and `gh` still work, private read and push
+do not. `--github=push` fails instead, since it names an operation that cannot happen.
+
+### What the gitconfig mount does not carry
 
 One file is mounted, and git resolves `include` and `includeIf` against paths that are
 not. A configuration keeping its identity behind `[includeIf "gitdir:~/work/"]` therefore
@@ -349,6 +444,12 @@ writes out at run time.
 | `src/host.rs` | SELinux, cgroup delegation, XDG paths. |
 | `src/assets.rs` | Embedding the stack below, and writing it out. |
 | `src/allow.rs` | Named host groups and the squid fragment they compile to. |
+| `src/gitgateway.rs` | The sidecar's per-run keys, url rewrite and policy environment. |
+| `assets/Dockerfile.gitgateway` | Git sidecar image. Alpine, pinned OpenSSH, pinned host key. |
+| `assets/sshd_gitgateway.conf` | Its sshd: key auth, forced command, no forwarding of any kind. |
+| `assets/git-policy` | The forced command. Reads the git operation and decides. |
+| `assets/git-policy-test.sh` | Exercises it against a stub ssh; no key, no network. |
+| `assets/compose.gitgateway.yml` | The sidecar service and the workspace's half of the wiring. |
 | `src/probe.rs` | Reading the proxy log back as a verdict. |
 | `src/precondition.rs` | `--precondition`: proves `internal: true` is honoured. |
 | `assets/compose.yml` | Base: build, mounts, workspace, entrypoint, hardening. |
@@ -357,6 +458,7 @@ writes out at run time.
 | `assets/Dockerfile.claude` | Workspace image. Node 20, non-root, latest Claude Code. |
 | `assets/Dockerfile.proxy` | Gateway image. Alpine, pinned Squid. |
 | `assets/squid.conf` | Default allowlist, seeded into `~/.config/claude-container/`. |
+| `docs/plans/2026-08-25-git-sidecar.md` | Why the sidecar speaks SSH rather than smart-HTTP. |
 | `assets/squid.permissive.conf` | Permit-all, for measurement. |
 | `assets/verify-egress.sh` | Tests the allowlist and the route separately. |
 | `examples/allow-fragment.rs` | Prints the fragment a selection compiles to, for CI. |
@@ -388,6 +490,9 @@ Config is kept out of your host Claude install: `~/.claude-container.json` and
 - **`--git` exposes the file, not just the identity.** The mount is read-only, so the
   agent cannot change your gitconfig — but it can read it, including any credential helper
   or embedded token. The runner warns; it does not refuse.
+- **The sidecar restricts the operation, not its content.** `--github=push` lets the agent
+  push, and a push carrying a secret out of the workspace is the same operation as a push
+  carrying a fix. `--git-repo` narrows the target; nothing narrows the payload.
 - **Concurrent sessions share one compose project.** The project name is the constant
   `claude-container`, so two sessions at once share a gateway: the first to exit tears
   down the other's proxy and attributes its traffic to the wrong session in the log. Fix

@@ -23,6 +23,20 @@ jobs:
       - run: cargo clippy -- -D warnings
       - run: cargo test
 
+  git-policy:
+    name: the sidecar's forced command refuses what it should
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The policy is what stands between the contained workspace and a credential it
+      # cannot see, and it is a shell script parsing attacker-controlled input. It runs
+      # against a stub `ssh`, so it needs neither a key nor a network.
+      - run: sh assets/git-policy-test.sh
+      - name: The sshd configuration parses
+        run: |
+          docker build -f assets/Dockerfile.gitgateway -t claude-container-gitgw assets/
+          docker run --rm claude-container-gitgw /usr/sbin/sshd -t -f /etc/ssh/sshd_config
+
   squid-parse:
     name: generated allow.conf loads
     runs-on: ubuntu-latest

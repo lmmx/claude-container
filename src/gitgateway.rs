@@ -1,0 +1,362 @@
+//! The per-run material the git sidecar needs, and the workspace's half of it.
+//!
+//! The credential never appears here. What this module generates is the *other* key: a
+//! throwaway ed25519 pair, made fresh for each run, whose private half goes to the
+//! workspace and whose public half goes to the sidecar's `authorized_keys`. It authenticates
+//! one hop on an internal network and is worth nothing anywhere else, which is what lets the
+//! real key stay in a container the workspace cannot read.
+//!
+//! Everything written here lands in a private per-run directory that is removed when the
+//! run ends, so a session leaves no key behind even though it needed one.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::host::fail;
+
+/// Where the sidecar's forced command lives inside its image. The `authorized_keys` entry
+/// names it as well as `sshd_config`, so a replaced key file still cannot yield a session
+/// that runs anything else.
+const FORCED_COMMAND: &str = "/usr/local/bin/git-policy";
+
+/// What the workspace calls the sidecar. A compose service name, resolved on `caged`.
+pub const SERVICE: &str = "git-gateway";
+
+/// What a run may do through the gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// `git-upload-pack` only: clone, fetch, private read.
+    Read,
+    /// Also `git-receive-pack`.
+    Push,
+}
+
+impl Access {
+    /// The value `git-policy` reads from the environment.
+    pub fn push_env(self) -> &'static str {
+        match self {
+            Access::Read => "0",
+            Access::Push => "1",
+        }
+    }
+
+    /// Parsed from `--github[=push]`.
+    pub fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            None | Some("") | Some("read") | Some("fetch") => Ok(Access::Read),
+            Some("push") | Some("write") => Ok(Access::Push),
+            Some(other) => Err(format!("--github takes 'push' or nothing, not {other:?}")),
+        }
+    }
+}
+
+/// The generated material for one run. Removed on drop.
+pub struct Session {
+    dir: PathBuf,
+    /// The workspace's private key.
+    pub client_key: PathBuf,
+    /// The sidecar's `authorized_keys`, carrying the forced command.
+    pub authorized: PathBuf,
+    /// The workspace's ssh client config.
+    pub ssh_config: PathBuf,
+    /// The url rewrite that points the workspace's remotes at the sidecar.
+    pub insteadof: PathBuf,
+    /// The host credential, mounted into the sidecar and nowhere else.
+    pub key: PathBuf,
+    pub access: Access,
+    pub repos: Vec<String>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Session {
+    /// Generate everything the gateway needs, or explain what is missing.
+    ///
+    /// The host key is not read, copied or parsed -- only its path is taken, and compose
+    /// mounts it straight into the sidecar. A credential this program never opens is a
+    /// credential it cannot leak into a log or an error message.
+    pub fn prepare(key: &Path, access: Access, repos: &[String]) -> Result<Self, String> {
+        if !key.is_file() {
+            return Err(format!("no such key: {}", key.display()));
+        }
+        let dir = run_dir()?;
+        let client_key = dir.join("id_gitgateway");
+
+        keygen(&client_key)?;
+        let pubkey = fs::read_to_string(client_key.with_extension("pub"))
+            .map_err(|e| format!("could not read the generated public key: {e}"))?;
+
+        let authorized = dir.join("authorized_keys");
+        write_private(&authorized, &authorized_keys(pubkey.trim()))?;
+
+        let ssh_config = dir.join("config");
+        write_private(&ssh_config, &ssh_client_config())?;
+
+        let insteadof = dir.join("gitconfig-gateway");
+        write_private(&insteadof, &url_rewrite())?;
+
+        Ok(Session {
+            dir,
+            client_key,
+            authorized,
+            ssh_config,
+            insteadof,
+            key: key.to_path_buf(),
+            access,
+            repos: repos.to_vec(),
+        })
+    }
+
+    /// The repository allowlist as `git-policy` reads it: space separated, possibly empty.
+    pub fn repos_env(&self) -> String {
+        self.repos.join(" ")
+    }
+
+    /// What the run should say about the boundary it just widened.
+    pub fn describe(&self) -> Vec<String> {
+        let mut v = vec![format!(
+            "GIT GATEWAY: {} mounted into the sidecar only; the workspace cannot read it",
+            self.key.display()
+        )];
+        match self.access {
+            Access::Read => v.push("             fetch and clone permitted; push refused".into()),
+            Access::Push => v.push("             fetch, clone and PUSH permitted".into()),
+        }
+        if self.repos.is_empty() {
+            v.push("             any repository the key reaches (no --git-repo given)".into());
+        } else {
+            v.push(format!(
+                "             repositories: {}",
+                self.repos.join(", ")
+            ));
+        }
+        v
+    }
+}
+
+/// The `authorized_keys` line.
+///
+/// `restrict` is the umbrella that turns off everything and then adds back nothing: agent
+/// forwarding, port forwarding, pty, user rc and X11. Naming it rather than the five
+/// individual options means a future OpenSSH that grows a sixth capability has it off here
+/// too, without this file being revisited.
+fn authorized_keys(pubkey: &str) -> String {
+    format!("restrict,command=\"{FORCED_COMMAND}\" {pubkey}\n")
+}
+
+/// The workspace's ssh config: one host, one key, nothing inherited.
+///
+/// The sidecar's host key is not verified. It is regenerated on each image build, and the
+/// only network it is reachable on is `caged`, where the sole other member is the workspace
+/// itself -- the same trust the workspace already extends to `proxy:3128`, which it reaches
+/// with no authentication at all. Pinning it would mean reading the key back out of the
+/// container after start and rewriting this file, which is recorded as an open question
+/// rather than done quietly.
+fn ssh_client_config() -> String {
+    format!(
+        "# Generated by claude-container for this run. Do not edit; it is rewritten.\n\
+         Host {SERVICE}\n\
+         \x20   HostName {SERVICE}\n\
+         \x20   User gitgw\n\
+         \x20   IdentityFile /home/node/.ssh/id_gitgateway\n\
+         \x20   IdentitiesOnly yes\n\
+         \x20   StrictHostKeyChecking no\n\
+         \x20   UserKnownHostsFile /dev/null\n\
+         \x20   LogLevel ERROR\n"
+    )
+}
+
+/// Point every spelling of a GitHub remote at the sidecar.
+///
+/// The user's own remotes are left alone: rewriting `origin` would edit a repository this
+/// program only borrows, and would survive the run. A url rewrite is per-process
+/// configuration and disappears with the container.
+///
+/// HTTPS is rewritten as well as SSH so that a repository cloned either way works without
+/// the user having to know which transport the gateway speaks.
+fn url_rewrite() -> String {
+    format!(
+        "# Generated by claude-container for this run. Do not edit; it is rewritten.\n\
+         [url \"{SERVICE}:\"]\n\
+         \tinsteadOf = git@github.com:\n\
+         \tinsteadOf = ssh://git@github.com/\n\
+         \tinsteadOf = https://github.com/\n"
+    )
+}
+
+/// A private directory for this run's generated keys.
+fn run_dir() -> Result<PathBuf, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "claude-container-gitgw.{}.{stamp}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    restrict(&dir, 0o700)?;
+    Ok(dir)
+}
+
+/// Generate the throwaway pair with `ssh-keygen`.
+///
+/// Shelling out rather than implementing ed25519: this binary's one dependency is its
+/// argument parser, and a key format is not a thing to hand-roll for the sake of that.
+fn keygen(path: &Path) -> Result<(), String> {
+    let out = Command::new("ssh-keygen")
+        .args([
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-C",
+            "claude-container-run",
+        ])
+        .arg("-f")
+        .arg(path)
+        .output()
+        .map_err(|e| format!("could not run ssh-keygen: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "ssh-keygen failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+fn write_private(path: &Path, body: &str) -> Result<(), String> {
+    fs::write(path, body).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    restrict(path, 0o600)
+}
+
+#[cfg(unix)]
+fn restrict(path: &Path, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .map_err(|e| format!("could not restrict {}: {e}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn restrict(_path: &Path, _mode: u32) -> Result<(), String> {
+    Ok(())
+}
+
+/// Refuse to start rather than mount a key that cannot work.
+///
+/// An encrypted key in the sidecar has nothing to answer its passphrase prompt with, so the
+/// first push would fail with an error pointing at the network. Detected here, where the
+/// message can name the cause.
+pub fn is_encrypted(key: &Path) -> bool {
+    fs::read_to_string(key)
+        .is_ok_and(|s| s.contains("ENCRYPTED") || s.contains("Proc-Type: 4,ENCRYPTED"))
+}
+
+/// Fail with a message rather than a panic, matching the rest of the runner.
+pub fn or_fail<T>(r: Result<T, String>) -> T {
+    r.unwrap_or_else(|e| fail(format!("git gateway: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_is_opt_in_and_spelled_one_way() {
+        assert_eq!(Access::parse(None).unwrap(), Access::Read);
+        assert_eq!(Access::parse(Some("")).unwrap(), Access::Read);
+        assert_eq!(Access::parse(Some("push")).unwrap(), Access::Push);
+        assert!(Access::parse(Some("yes")).is_err());
+        assert_eq!(Access::Read.push_env(), "0");
+        assert_eq!(Access::Push.push_env(), "1");
+    }
+
+    #[test]
+    fn the_authorized_key_forces_the_policy_and_restricts_everything() {
+        let line = authorized_keys("ssh-ed25519 AAAAC3Nz test");
+        assert!(line.starts_with("restrict,"), "{line}");
+        assert!(
+            line.contains(&format!("command=\"{FORCED_COMMAND}\"")),
+            "{line}"
+        );
+        assert!(line.ends_with("ssh-ed25519 AAAAC3Nz test\n"), "{line}");
+        // one line, or sshd reads the remainder as a second unrestricted key
+        assert_eq!(line.lines().count(), 1);
+    }
+
+    #[test]
+    fn every_github_spelling_is_rewritten_to_the_sidecar() {
+        let c = url_rewrite();
+        for spelling in [
+            "git@github.com:",
+            "ssh://git@github.com/",
+            "https://github.com/",
+        ] {
+            assert!(c.contains(&format!("insteadOf = {spelling}")), "{c}");
+        }
+        assert!(c.contains(&format!("[url \"{SERVICE}:\"]")), "{c}");
+    }
+
+    #[test]
+    fn the_client_config_names_only_the_generated_key() {
+        let c = ssh_client_config();
+        assert!(c.contains("IdentitiesOnly yes"), "{c}");
+        assert!(
+            c.contains("IdentityFile /home/node/.ssh/id_gitgateway"),
+            "{c}"
+        );
+        assert!(c.contains("User gitgw"), "{c}");
+    }
+
+    #[test]
+    fn an_encrypted_key_is_recognised() {
+        let dir = run_dir().unwrap();
+        let enc = dir.join("enc");
+        fs::write(&enc, "-----BEGIN OPENSSH PRIVATE KEY-----\nENCRYPTED\n").unwrap();
+        let plain = dir.join("plain");
+        fs::write(&plain, "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNz\n").unwrap();
+        assert!(is_encrypted(&enc));
+        assert!(!is_encrypted(&plain));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_key_is_refused_before_anything_is_generated() {
+        // Destructured rather than `unwrap_err`, which would need `Session: Debug`.
+        // Deriving that on a type holding the path to a credential is a way for the path
+        // to reach a log by accident, and the test does not need it.
+        let Err(e) = Session::prepare(Path::new("/definitely/not/here"), Access::Read, &[]) else {
+            panic!("a missing key must not yield a session");
+        };
+        assert!(e.contains("no such key"), "{e}");
+    }
+
+    #[test]
+    fn the_generated_material_disappears_with_the_session() {
+        // ssh-keygen is present wherever this runs; skip rather than fail if not.
+        if Command::new("ssh-keygen").arg("-?").output().is_err() {
+            return;
+        }
+        let fake_key = std::env::temp_dir().join(format!("cc-fake-key-{}", std::process::id()));
+        fs::write(&fake_key, "not-a-real-key\n").unwrap();
+
+        let s = Session::prepare(&fake_key, Access::Push, &["lmmx/repo".into()]).unwrap();
+        let dir = s.dir.clone();
+        assert!(s.client_key.exists());
+        assert!(s.authorized.exists());
+        assert_eq!(s.repos_env(), "lmmx/repo");
+        // the credential is referenced, never copied into the run directory
+        assert!(!s.key.starts_with(&dir));
+
+        drop(s);
+        assert!(!dir.exists(), "the generated key must not outlive the run");
+        let _ = fs::remove_file(&fake_key);
+    }
+}

@@ -1,0 +1,50 @@
+# The git sidecar: the only component that holds a credential for anything but Anthropic.
+#
+# Same position as the proxy, for the same reason -- attached to `caged` and to `egress`, so
+# it is a path out that the container it serves cannot rewrite. The workspace reaches it by
+# service name over SSH and holds only a key that is worthless off this network.
+
+services:
+  git-gateway:
+    build:
+      context: ${CLAUDE_CONTAINER_DIR}
+      dockerfile: ${CLAUDE_CONTAINER_DIR}/Dockerfile.gitgateway
+      args:
+        GITHUB_SSH_FINGERPRINT: ${CLAUDE_GITHUB_SSH_FINGERPRINT:-}
+    networks: [caged, egress]
+    restart: "no"
+    # Nothing in here runs as root once sshd has dropped privileges, and sshd needs no
+    # capability this image would grant it beyond binding a port above 1024 in its own
+    # namespace.
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, SYS_CHROOT]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    volumes:
+      # The workspace's per-run public key. Read-only: the gate does not let the gated
+      # rewrite the list of who may knock.
+      - ${CLAUDE_GIT_AUTHORIZED}:/etc/ssh/authorized/authorized_keys:ro
+      # The real credential. This mount is the entire point of the component: it exists
+      # here and has no path into the workspace container.
+      - ${CLAUDE_GIT_KEY}:/run/secrets/git-key:ro
+    environment:
+      # Policy, read by git-policy on each request. Set per run by the runner; a value the
+      # workspace cannot see and cannot change.
+      GIT_GATEWAY_PUSH: ${CLAUDE_GIT_PUSH:-0}
+      GIT_GATEWAY_REPOS: ${CLAUDE_GIT_REPOS:-}
+      GIT_GATEWAY_UPSTREAM: ${CLAUDE_GIT_UPSTREAM:-git@github.com}
+
+  claude-auth-workspace:
+    volumes:
+      # The throwaway key for the caged hop, and the ssh_config that routes github.com at
+      # the sidecar. Neither is the credential; both are regenerated per run.
+      - ${CLAUDE_GIT_CLIENT_KEY}:/home/node/.ssh/id_gitgateway:ro
+      - ${CLAUDE_GIT_SSH_CONFIG}:/home/node/.ssh/config:ro
+      - ${CLAUDE_GIT_INSTEADOF}:/home/node/.gitconfig-gateway:ro
+    environment:
+      # The url rewrite is applied at the system level rather than by mounting
+      # /etc/gitconfig, which would need the workspace image rebuilt to create the file.
+      # System level rather than global so that `--git`'s mount of the user's own
+      # ~/.gitconfig keeps carrying nothing but their identity.
+      GIT_CONFIG_SYSTEM: /home/node/.gitconfig-gateway

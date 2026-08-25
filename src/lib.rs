@@ -16,6 +16,7 @@ pub mod assets;
 pub mod cli;
 pub mod compose;
 pub mod egress;
+pub mod gitgateway;
 pub mod host;
 pub mod mounts;
 pub mod podman;

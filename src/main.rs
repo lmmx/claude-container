@@ -13,7 +13,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use claude_container::{assets, cli, compose, egress, host, mounts, podman, precondition, probe};
+use claude_container::{
+    assets, cli, compose, egress, gitgateway, host, mounts, podman, precondition, probe,
+};
 
 use assets::Assets;
 use host::fail;
@@ -63,7 +65,15 @@ fn main() -> ExitCode {
 
     let mounts = mounts::collect(&args.extra, &args.ro).unwrap_or_else(|e| fail(e));
     let selinux = host::selinux_opt();
-    let gitconfig = resolve_gitconfig(args.git);
+    // `--github` is one intent -- "this session works with GitHub" -- that three separate
+    // mechanisms serve: an identity to commit with, destinations squid will carry, and a
+    // sidecar holding the credential. Expanded here rather than asked for three times.
+    let git = args.git || args.github.is_some();
+    let allow = claude_container::allow::with_github_implied(&args.allow, args.github.is_some());
+
+    let gitconfig = resolve_gitconfig(git);
+    // Held for the whole run: dropping it removes this run's generated keys.
+    let gitgw = resolve_git_gateway(&args);
 
     // A probe answers "what did this reach", which is only meaningful when nothing is
     // filtered and the run cannot block on a terminal.
@@ -90,12 +100,12 @@ fn main() -> ExitCode {
         );
     }
 
-    assets.warn_if_fragment_unreachable(&args.allow);
-    let allow_fragment = assets.write_allow_fragment(&args.allow);
-    if !args.allow.is_empty() {
+    let migrated = assets.ensure_fragment_reachable(&allow);
+    let allow_fragment = assets.write_allow_fragment(&allow);
+    if !allow.is_empty() {
         println!(
             "ALLOW: {} (in addition to api.anthropic.com)",
-            args.allow.join(", ")
+            allow.join(", ")
         );
     }
 
@@ -113,6 +123,7 @@ fn main() -> ExitCode {
         &assets,
         compose::PlanInput {
             gateway,
+            git_gateway: gitgw.is_some(),
             headless,
             ro_workspace: args.ro_workspace,
             workspace: &workspace,
@@ -130,6 +141,7 @@ fn main() -> ExitCode {
         host_dir: hostcfg.dir.display().to_string(),
         squid_conf: assets.squid_conf_for(allowlist).display().to_string(),
         squid_allow: allow_fragment.display().to_string(),
+        extra: gitgw.as_ref().map(git_gateway_env).unwrap_or_default(),
     };
 
     // --self-test replaces the entrypoint rather than appending to it: the service's
@@ -156,8 +168,23 @@ fn main() -> ExitCode {
         &run_args,
     );
 
+    // The git sidecar carries a per-run key, so a leftover one from an earlier session is
+    // authenticating a keypair this run did not generate. It is always replaced.
+    let mut services: Vec<&str> = Vec::new();
     if gateway {
-        start_gateway(&env, &plan.files, args.build);
+        // A configuration this run repaired only takes effect in a squid that starts
+        // after it, so a gateway from an earlier session has to go first.
+        if migrated {
+            egress::replace_stale_proxy(&env, &plan.files);
+        }
+        services.push("proxy");
+    }
+    if gitgw.is_some() {
+        egress::remove_stale_service(&env, gitgateway::SERVICE);
+        services.push(gitgateway::SERVICE);
+    }
+    if !services.is_empty() {
+        start_gateways(&env, &plan.files, args.build, &services);
     }
     if headless {
         println!("MODE: HEADLESS");
@@ -242,6 +269,66 @@ fn resolve_gitconfig(want: bool) -> Option<PathBuf> {
     Some(path)
 }
 
+/// The git sidecar's per-run material, or nothing when it was not asked for.
+///
+/// A missing key does not stop the run. `--github` is a statement about the session, and
+/// most of what it grants -- an identity, `gh`, public clone over HTTPS -- needs no
+/// credential at all. Refusing to start would deny all of that over the part the user may
+/// not have needed. `--github=push` is different: it names an operation that cannot happen
+/// without the key, so it fails rather than starting a session that will refuse every push.
+fn resolve_git_gateway(args: &cli::Args) -> Option<gitgateway::Session> {
+    let mode = args.github.as_ref()?;
+    let access = gitgateway::or_fail(gitgateway::Access::parse(mode.as_deref()));
+    let named = args.git_key.is_some();
+    let key = match &args.git_key {
+        Some(p) => host::expand_tilde(p),
+        None => host::home().join(".ssh/id_ed25519"),
+    };
+
+    if !key.is_file() {
+        // Naming a key that is not there is a typo; not having the default one is a
+        // situation. They get different answers.
+        if named || access == gitgateway::Access::Push {
+            host::fail(format!("git gateway: no such key: {}", key.display()));
+        }
+        eprintln!(
+            "NOTE: no key at {} -- running without the git",
+            key.display()
+        );
+        eprintln!("      sidecar. Public clone and fetch over HTTPS and `gh` still work;");
+        eprintln!("      private read and push do not. Name one with --git-key.");
+        return None;
+    }
+
+    if gitgateway::is_encrypted(&key) {
+        host::fail(format!(
+            "git gateway: {} is passphrase-protected, and the sidecar runs with no way to\n\
+             \x20      answer a prompt. Use an unencrypted key, or a deploy key made for this.",
+            key.display()
+        ));
+    }
+
+    let session = gitgateway::or_fail(gitgateway::Session::prepare(&key, access, &args.git_repo));
+    for line in session.describe() {
+        println!("{line}");
+    }
+    Some(session)
+}
+
+/// The compose variables the sidecar's layer substitutes.
+fn git_gateway_env(s: &gitgateway::Session) -> Vec<(String, String)> {
+    let p = |path: &std::path::Path| path.display().to_string();
+    vec![
+        ("CLAUDE_GIT_KEY".into(), p(&s.key)),
+        ("CLAUDE_GIT_AUTHORIZED".into(), p(&s.authorized)),
+        ("CLAUDE_GIT_CLIENT_KEY".into(), p(&s.client_key)),
+        ("CLAUDE_GIT_SSH_CONFIG".into(), p(&s.ssh_config)),
+        ("CLAUDE_GIT_INSTEADOF".into(), p(&s.insteadof)),
+        ("CLAUDE_GIT_PUSH".into(), s.access.push_env().into()),
+        ("CLAUDE_GIT_REPOS".into(), s.repos_env()),
+    ]
+}
+
 /// Run under a deadline, so a command that blocks still yields a report.
 fn run_probe(
     env: &podman::Env,
@@ -293,17 +380,24 @@ fn compose_run_args(build: bool, entrypoint: Option<&str>, run_args: &[String]) 
     a
 }
 
-/// Start the gateway first; `run` does not reliably honour `depends_on`.
-fn start_gateway(env: &podman::Env, files: &[PathBuf], build: bool) {
+/// Start the gateways first; `run` does not reliably honour `depends_on`.
+///
+/// Both sidecars go up in one call so that a workspace which reaches either of them finds
+/// it already listening. Naming the services explicitly rather than bringing the whole
+/// project up keeps `run --rm` in charge of the workspace container's lifetime.
+fn start_gateways(env: &podman::Env, files: &[PathBuf], build: bool, services: &[&str]) {
     let mut a: Vec<&str> = vec!["--in-pod", "false", "up", "-d"];
     if build {
         a.push("--build");
     }
-    a.push("proxy");
+    a.extend_from_slice(services);
     let status = podman::compose(env, files, &a).status();
     match status {
         Ok(s) if s.success() => {}
-        Ok(s) => fail(format!("could not start the gateway (podman exited {s})")),
+        Ok(s) => fail(format!(
+            "could not start {} (podman exited {s})",
+            services.join(" and ")
+        )),
         Err(e) => fail(format!("could not run podman: {e}")),
     }
 }

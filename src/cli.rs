@@ -74,10 +74,60 @@ pub struct Args {
 
     /// Mount ~/.gitconfig read-only so commits inside the container have an identity
     ///
-    /// Local git needs no network. This grants none: pair it with `--allow github` for
-    /// clone and fetch.
+    /// Local git needs no network and this grants none. For a session that talks to
+    /// GitHub, use --github, which implies this.
     #[usage(long, help_heading = "Container options")]
     pub git: bool,
+
+    /// This session works with GitHub: identity, network and credential, in one flag
+    ///
+    /// Implies --git and --allow github, and starts the git sidecar that holds your SSH
+    /// key. Bare, the session can clone and fetch, including private repositories.
+    /// `--github=push` also lets it push.
+    ///
+    /// The key is mounted into the sidecar and never into the workspace, so nothing the
+    /// agent runs can read it. The sidecar decides which git operations it will carry,
+    /// which is why push is a word here rather than something the workspace can choose.
+    ///
+    /// Conflicts with --no-gateway, which drops the compose layer declaring the internal
+    /// network the sidecar joins -- and which removes the boundary this exists to keep a
+    /// credential behind.
+    #[usage(
+        long,
+        require_equals,
+        value_name = "MODE",
+        choices("push"),
+        conflicts("--no-gateway"),
+        help_heading = "Container options"
+    )]
+    pub github: Option<Option<String>>,
+
+    /// The SSH key the sidecar authenticates to GitHub with
+    ///
+    /// Mounted read-only into the sidecar and nowhere else. Must be unencrypted: a
+    /// container running non-interactively has nothing to answer a passphrase with.
+    /// Defaults to ~/.ssh/id_ed25519. Not declared as a parser default: a default value
+    /// counts as present for `requires`, which would demand --github on every run.
+    #[usage(
+        long,
+        value_name = "PATH",
+        value_hint = ValueHint::FilePath,
+        requires("--github"),
+        help_heading = "Container options"
+    )]
+    pub git_key: Option<PathBuf>,
+
+    /// Restrict the sidecar to a repository, as owner/name. Repeatable
+    ///
+    /// Without one, the gateway carries any repository the key reaches, which is the
+    /// weaker default and is reported as such at startup.
+    #[usage(
+        long,
+        value_name = "REPO",
+        requires("--github"),
+        help_heading = "Container options"
+    )]
+    pub git_repo: Vec<String>,
 
     /// Run once with permissive egress and report what the gateway saw, then exit
     ///

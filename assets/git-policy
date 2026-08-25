@@ -1,0 +1,111 @@
+#!/bin/sh
+# The forced command on the git-gateway's authorized_keys entry.
+#
+# sshd never runs what the workspace sends. It runs this, with the client's string in
+# SSH_ORIGINAL_COMMAND, and this decides whether the request becomes an outbound
+# connection. That indirection is the whole boundary: the real key is readable here and
+# nowhere the agent can reach, and the only operations it can be used for are the ones
+# below.
+#
+# Git names its operations in the SSH exec request, which is why this can discriminate at
+# all -- `git-upload-pack` is a fetch, `git-receive-pack` is a push -- and why the sidecar
+# needs no TLS interception to see them.
+#
+# Written for /bin/sh, and specifically without `eval` at any point. The input is attacker
+# controlled by construction: it arrives from the container this program exists to contain.
+
+set -eu
+
+KNOWN_HOSTS=${GIT_GATEWAY_KNOWN_HOSTS:-/etc/ssh/github_known_hosts}
+KEY=${GIT_GATEWAY_KEY:-/run/secrets/git-key}
+UPSTREAM=${GIT_GATEWAY_UPSTREAM:-git@github.com}
+
+log() {
+    printf '%s git-gateway %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
+}
+
+# Refusals are told to the client as well as the log: a git that fails with no reason sends
+# the user looking at the network, which is the wrong place when this is what stopped them.
+deny() {
+    log "DENY $1"
+    printf 'claude-container: %s\n' "$2" >&2
+    exit 1
+}
+
+cmd=${SSH_ORIGINAL_COMMAND:-}
+[ -n "$cmd" ] || deny "no-command" "this gateway carries git only; interactive ssh is refused"
+
+# ---- the operation ----
+
+op=${cmd%% *}
+case "$op" in
+    git-upload-pack | git-upload-archive) access=read ;;
+    git-receive-pack) access=write ;;
+    *) deny "unknown-op ${op}" "refused: only git fetch and push are carried" ;;
+esac
+
+# ---- the repository ----
+
+# Git sends exactly one argument, single quoted. Anything else is not git, so it is not
+# parsed leniently: a second argument is where a smuggled command would live.
+rest=${cmd#"$op"}
+rest=${rest# }
+case "$rest" in
+    "'"*"'") : ;;
+    *) deny "malformed-request" "refused: the request was not a bare git operation" ;;
+esac
+repo=${rest#\'}
+repo=${repo%\'}
+
+# The quote stripping above is satisfied by `'/a' rm -rf '/b'`, which starts and ends with a
+# quote and is two arguments. The character allowlist is what actually rejects it: no quote,
+# space, semicolon, backtick or dollar survives, so no second word can exist.
+case "$repo" in
+    *[!A-Za-z0-9._/-]*) deny "bad-path" "refused: the repository path is not a plain path" ;;
+    *..*) deny "traversal ${repo}" "refused: the repository path traverses" ;;
+    "") deny "empty-path" "refused: no repository named" ;;
+esac
+
+# `/lmmx/repo.git`, `lmmx/repo.git` and `lmmx/repo` are one repository; policy compares the
+# normalized form so a rule cannot be evaded by spelling.
+norm=${repo#/}
+norm=${norm%.git}
+
+# ---- policy ----
+
+if [ "$access" = write ] && [ "${GIT_GATEWAY_PUSH:-0}" != "1" ]; then
+    deny "push-disabled ${norm}" "push refused: this run started without --git-gateway=push"
+fi
+
+# An empty allowlist means every repository the key reaches, which is the weaker default and
+# is reported as such by the runner rather than hidden here.
+if [ -n "${GIT_GATEWAY_REPOS:-}" ]; then
+    permitted=0
+    for r in $GIT_GATEWAY_REPOS; do
+        r=${r#/}
+        r=${r%.git}
+        if [ "$r" = "$norm" ]; then
+            permitted=1
+            break
+        fi
+    done
+    [ "$permitted" = 1 ] || deny "repo-not-allowed ${norm}" \
+        "refused: ${norm} is not among the repositories this run may reach"
+fi
+
+[ -r "$KEY" ] || deny "no-key" "the gateway has no readable credential mounted"
+
+# ---- out ----
+
+log "ALLOW ${access} ${op} ${norm}"
+
+# argv, not a shell string: the remote command is rebuilt from the two values that were
+# validated above rather than forwarded as received.
+exec ssh \
+    -i "$KEY" \
+    -o IdentitiesOnly=yes \
+    -o BatchMode=yes \
+    -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$KNOWN_HOSTS" \
+    "$UPSTREAM" \
+    "$op '$repo'"

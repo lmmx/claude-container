@@ -67,6 +67,11 @@ pub struct Env {
     pub host_dir: String,
     pub squid_conf: String,
     pub squid_allow: String,
+    /// Variables only some runs need, so that a component that is off contributes no
+    /// names at all. The git sidecar's mounts and policy arrive this way: compose
+    /// substitutes them only in the layer that declares the service, and that layer is
+    /// only in the file list when the sidecar was asked for.
+    pub extra: Vec<(String, String)>,
 }
 
 fn base(env: &Env) -> Command {
@@ -79,6 +84,9 @@ fn base(env: &Env) -> Command {
         .env("CLAUDE_HOST_DIR", &env.host_dir)
         .env("CLAUDE_SQUID_CONF", &env.squid_conf)
         .env("CLAUDE_SQUID_ALLOW", &env.squid_allow);
+    for (k, v) in &env.extra {
+        c.env(k, v);
+    }
     apply_child_signals(&mut c);
     c
 }

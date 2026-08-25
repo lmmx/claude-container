@@ -1,0 +1,112 @@
+# 2026-08-25: Git Gateway
+
+## Current State
+
+- `--github[=push]` expands to three mechanisms in one flag — `main.rs:71-72` derives the
+  gitconfig mount from `args.git || args.github.is_some()` and the host groups from
+  `allow::with_github_implied`, and `main.rs:76` starts the sidecar
+- `allow::with_github_implied` appends the `github` group when `--github` is given and
+  skips the append when the group is already selected (allow.rs:66-72)
+- `--git-key PATH` and `--git-repo REPO` carry `requires("--github")` and take no parser
+  default, since a default value counts as present for `requires` (cli.rs:105-130)
+- `--github` conflicts with `--no-gateway`, which drops the compose layer declaring the
+  `caged` network the sidecar attaches to (cli.rs:95-101)
+- `assets/compose.gitgateway.yml` declares a `git-gateway` service on `caged` and `egress`,
+  mounting the host SSH key at `/run/secrets/git-key` and the generated `authorized_keys`
+  at `/etc/ssh/authorized/authorized_keys`, both read-only
+- The `git-gateway` service definition carries no volume, environment variable or socket
+  reaching `claude-auth-workspace` — the workspace's three mounts in that file are the
+  generated client key, the generated ssh_config and the generated url rewrite
+- `assets/sshd_gitgateway.conf` sets `ForceCommand /usr/local/bin/git-policy`,
+  `AuthenticationMethods publickey`, and `no` for TCP, stream-local, agent and X11
+  forwarding, `PermitTunnel`, `PermitTTY` and `PermitUserEnvironment`
+- `assets/git-policy` reads `SSH_ORIGINAL_COMMAND`, accepts `git-upload-pack` and
+  `git-upload-archive` as read and `git-receive-pack` as write, and rejects every other
+  first word (git-policy:44-51)
+- `assets/git-policy` requires the remainder to be one single-quoted argument and rejects
+  any path outside `[A-Za-z0-9._/-]` — the character allowlist is what rejects a second
+  word, since a two-argument string also begins and ends with a quote (git-policy:57-77)
+- `assets/git-policy` normalizes `/lmmx/repo.git`, `lmmx/repo.git` and `lmmx/repo` to one
+  form before comparing against `GIT_GATEWAY_REPOS` (git-policy:79-84)
+- `assets/git-policy` execs `ssh` with the operation and path it validated rather than the
+  string it received, under `StrictHostKeyChecking=yes` against
+  `/etc/ssh/github_known_hosts` (git-policy:107-117)
+- `assets/git-policy-test.sh` runs 21 cases against a stub `ssh` on PATH, covering both
+  operations, push refusal, repository scoping, and injection via trailing commands, second
+  arguments, backticks, `$(...)`, newlines, unquoted paths and traversal
+- `assets/git-policy-test.sh` passes 21 of 21 in the development container
+- `cargo check --release` completes on the crate, `cargo clippy` emits no warnings, and
+  `cargo fmt` reformatted `src/allow.rs`, `src/assets.rs`, `src/cli.rs`, `src/gitgateway.rs`,
+  `src/main.rs` and `tests/cli.rs`
+- `.github/workflows/ci.yml:26-38` runs `git-policy-test.sh` and `sshd -t` against the
+  built sidecar image as a job separate from the Rust one
+- `assets/Dockerfile.gitgateway` obtains GitHub's host key with `ssh-keyscan` at build time
+  and compares it against `GITHUB_SSH_FINGERPRINT` when that build arg is supplied,
+  printing the fingerprint and continuing when it is not
+- `gitgateway::Session::prepare` generates an ed25519 pair per run via `ssh-keygen`, writes
+  `authorized_keys`, an ssh client config and a url rewrite into a 0700 directory, and
+  removes that directory on drop (gitgateway.rs:85-115, gitgateway.rs:73-77)
+- `gitgateway::Session` stores the host key's path and never reads its contents
+  (gitgateway.rs:80-88)
+- `gitgateway::url_rewrite` maps `git@github.com:`, `ssh://git@github.com/` and
+  `https://github.com/` to `git-gateway:` (gitgateway.rs:181-189)
+- The url rewrite reaches git through `GIT_CONFIG_SYSTEM` rather than a mount at
+  `/etc/gitconfig`, which would require the workspace image rebuilt to create the file
+  (compose.gitgateway.yml:41-46)
+- `resolve_git_gateway` exits non-zero when `--git-key` names a missing file or when
+  `--github=push` finds no key, and continues without the sidecar when only the default key
+  is absent (main.rs:299-312)
+- `gitgateway::is_encrypted` matches `ENCRYPTED` in the key file, and `resolve_git_gateway`
+  exits rather than mounting a key the sidecar cannot use unattended (main.rs:314-320)
+- `egress::remove_stale_service` removes a `git-gateway` container from an earlier session
+  before `up -d`, since that container holds an `authorized_keys` for a keypair the current
+  run did not generate (egress.rs:157-166, main.rs:182-185)
+- `podman::Env` carries an `extra: Vec<(String, String)>` applied in `base()`, which is how
+  the sidecar's seven compose variables reach podman without appearing in runs that declare
+  no sidecar (podman.rs:68-73, podman.rs:82-84)
+- `allow::migrate` inserts `include /etc/squid/conf.d/allow.conf` above the first
+  `http_access deny all` in a `squid.conf` predating `--allow`, writes the previous version
+  to `squid.conf.bak`, and reports both paths (allow.rs:110-145, assets.rs:136-191)
+- `egress::replace_stale_proxy` brings the stack down before `up -d` when a run migrated the
+  configuration, since squid parses its configuration only at startup and `up -d` does not
+  recreate a container whose service definition is unchanged (egress.rs:109-130)
+
+## Stubbed
+
+- No component in this entry returns a placeholder error.
+
+## Missing
+
+- `cargo test` has not run against this entry's code, so the 8 unit tests in
+  `src/gitgateway.rs`, the 3 in `src/allow.rs` covering `with_github_implied`, and the 5
+  added to `tests/cli.rs` are unexecuted
+- The development container carries no cargo, rustc or rustup — `cargo check --release`,
+  `cargo clippy` and `cargo fmt` ran on the host instead
+- No container image in this entry has been built, and no `podman compose` invocation has
+  run against the `git-gateway` service
+- The `openssh-server=9.7_p1-r4` and `openssh-client-default=9.7_p1-r4` pins in
+  `assets/Dockerfile.gitgateway:6-8` follow the pinning style of `assets/Dockerfile.proxy`
+  and have not been checked against `apk policy` for `alpine:3.20`
+- The workspace does not verify the sidecar's host key: `gitgateway::ssh_client_config`
+  emits `StrictHostKeyChecking no` and `UserKnownHostsFile /dev/null`
+  (gitgateway.rs:159-171)
+- The sidecar reads a key file and has no path for an `SSH_AUTH_SOCK` forwarded from the
+  host, so a passphrase-protected key has no mode that works
+- `gh` and the GitHub API reach `api.github.com` through squid with no credential, so
+  private API calls fail under `--github`
+- `--git-repo` compares whole repository paths and matches no pattern, so an owner's
+  repositories cannot be named as a set
+- `probe::report` digests the squid log only, and a `--probe` run reports nothing about
+  what the `git-gateway` container carried
+
+## Divergence
+
+- `README.md:157-240` documents `--github`, `--github=push`, `--git-key` and `--git-repo`
+  as working commands, and no invocation of any of them has run
+- `README.md:185-215` documents the sidecar's startup output verbatim, and that text is
+  reproduced from `gitgateway::Session::describe` (gitgateway.rs:123-138) rather than from
+  an observed run
+- `docs/plans/2026-08-25-git-sidecar.md:118-121` records `--git-gateway[=push]` as the flag
+  name, and the implemented flag is `--github[=push]`
+- `docs/plans/2026-08-25-git-sidecar.md:123-125` records that the sidecar implies neither
+  `--git` nor `--allow github`, and `--github` implies both (main.rs:71-72)

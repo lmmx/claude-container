@@ -251,6 +251,7 @@ fn plan_input<'a>(
 ) -> PlanInput<'a> {
     PlanInput {
         gateway: true,
+        git_gateway: false,
         headless: false,
         ro_workspace,
         workspace,
@@ -402,6 +403,69 @@ fn the_gitconfig_mount_is_read_only() {
     assert!(
         yaml.contains("      - /home/me/.gitconfig:/home/node/.gitconfig:ro\n"),
         "{yaml}"
+    );
+}
+
+// ---- the git sidecar ----
+
+#[test]
+fn github_is_one_flag_and_push_is_a_word_within_it() {
+    use claude_container::gitgateway::Access;
+
+    assert!(parse(&["/ws"]).github.is_none());
+    assert_eq!(parse(&["--github", "/ws"]).github, Some(None));
+    assert_eq!(
+        parse(&["--github=push", "/ws"]).github,
+        Some(Some("push".into()))
+    );
+
+    assert_eq!(Access::parse(None).unwrap(), Access::Read);
+    assert_eq!(Access::parse(Some("push")).unwrap(), Access::Push);
+}
+
+#[test]
+fn a_gateway_mode_that_does_not_exist_is_refused() {
+    let e = parse_err(&["--github=everything", "/ws"]);
+    assert!(e.contains("everything"), "{e}");
+}
+
+#[test]
+fn the_key_and_repo_flags_need_github() {
+    // Naming a key without starting the sidecar would mount it nowhere, which is a
+    // request that cannot be honoured rather than one with no effect.
+    for words in [
+        ["--git-key", "/k", "/ws"].as_slice(),
+        ["--git-repo", "lmmx/repo", "/ws"].as_slice(),
+    ] {
+        let e = parse_err(words);
+        assert!(e.contains("--github"), "{e}");
+    }
+}
+
+#[test]
+fn the_workspace_override_never_names_the_credential() {
+    // The whole claim of the sidecar is that the key has no path into the workspace. The
+    // generated layer is where a mount would have to appear, so its absence is testable.
+    let ws = PathBuf::from("/ws");
+    let gc = PathBuf::from("/home/me/.gitconfig");
+    let mut input = plan_input(&ws, &[], false, None);
+    input.gitconfig = Some(&gc);
+    input.git_gateway = true;
+
+    let yaml = compose::override_yaml(&input).unwrap();
+    assert!(!yaml.contains(".ssh/id_ed25519"), "{yaml}");
+    assert!(!yaml.contains("/run/secrets/git-key"), "{yaml}");
+}
+
+#[test]
+fn a_tilde_key_path_is_expanded_before_it_is_looked_for() {
+    let home = std::env::var("HOME").unwrap();
+    let p = claude_container::host::expand_tilde(Path::new("~/.ssh/id_ed25519"));
+    assert_eq!(p, PathBuf::from(format!("{home}/.ssh/id_ed25519")));
+    // an absolute path is left alone
+    assert_eq!(
+        claude_container::host::expand_tilde(Path::new("/etc/key")),
+        PathBuf::from("/etc/key")
     );
 }
 
