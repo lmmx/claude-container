@@ -68,9 +68,17 @@
 - `assets/Dockerfile.gitgateway:40-49` rewrites the `gitgw` shadow password field to `*`
   after `adduser -D` writes `!`, and fails the build when the field is not `*` — OpenSSH
   reads a leading `!` as a locked account and refuses before consulting `authorized_keys`
-- Every `Permission denied (publickey)` observed before that change was reported against a
-  key sshd did not reach, so the 0644 mode on `authorized_keys` is unverified by any
-  authentication that got as far as reading it
+- Every `Permission denied (publickey)` observed before the shadow field was rewritten was
+  reported against a key sshd did not reach
+- A run after that change logged `Accepted publickey for gitgw ... ED25519
+  SHA256:KFEeBnTWms9LXeC38DUYHi1UZEVGOIvQL/opBs6D5IE`, so sshd opened the 0644
+  `authorized_keys` as `gitgw` and applied the `command=` option it carries
+- That session returned `This account is not available` rather than a git stream, which is
+  `/sbin/nologin` — sshd runs `ForceCommand` through the account's login shell, so
+  `git-policy` was never executed
+- `assets/Dockerfile.gitgateway:40-48` gives `gitgw` `/bin/sh`, since the shell is what execs
+  the forced command rather than a boundary — `ForceCommand` in `sshd_gitgateway.conf:31`
+  and `restrict,command=` in the generated `authorized_keys` are what replace the request
 - `assets/compose.gitgateway.yml:22-25` adds `KILL` to the sidecar's capabilities, which
   sshd needs to signal a privilege-separation child already running as another uid
 - `podman logs claude-container_git-gateway_1` after a session reports no such container:

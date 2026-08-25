@@ -35,15 +35,21 @@ RUN ssh-keyscan -t ed25519 github.com > /etc/ssh/github_known_hosts 2>/dev/null 
 COPY git-policy /usr/local/bin/git-policy
 RUN chmod 0555 /usr/local/bin/git-policy
 
-# The account the workspace authenticates as. No password, no shell worth having: every
-# session is replaced by the forced command before a shell would be reached.
+# The account the workspace authenticates as.
+#
+# A real shell, because sshd runs ForceCommand *through* it -- `$SHELL -c git-policy`. With
+# /sbin/nologin the account authenticates and then prints "This account is not available"
+# instead of reaching the gate, which is the forced command failing open into an error rather
+# than any kind of containment. What keeps a session from becoming a shell is ForceCommand in
+# sshd_config and `restrict,command=` in authorized_keys, both of which replace whatever was
+# asked for; the login shell is the thing that execs the replacement, not a boundary.
 # `adduser -D` leaves `!` in the shadow password field, which OpenSSH reads as a locked
 # account and refuses before it consults a key at all -- "User gitgw not allowed because
 # account is locked", with no mention of the publickey that was never reached. `*` is the
 # spelling that means no password will ever match without also meaning locked, which is what
 # a key-only account wants. The grep makes a future base image that changes the field a build
 # failure rather than an authentication one.
-RUN adduser -D -H -s /sbin/nologin gitgw \
+RUN adduser -D -H -s /bin/sh gitgw \
  && sed -i 's/^gitgw:[^:]*:/gitgw:*:/' /etc/shadow \
  && grep -q '^gitgw:\*:' /etc/shadow \
  && mkdir -p /home/gitgw/.ssh \
