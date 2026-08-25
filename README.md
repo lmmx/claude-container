@@ -185,6 +185,17 @@ its configuration writes a `FATAL:` line and no access lines at all. A command t
 non-zero in under a second explains an empty log by itself, and the report says so instead
 of accusing the client.
 
+`podman logs` has been observed returning nothing for a compose-created proxy that exited
+immediately, while returning the same squid's output in full when the container is started
+with `podman run` — so `GATEWAY DID NOT START` sometimes arrives with no diagnostic under
+it. The report says which case it is rather than pointing at an empty block, and names the
+command that reads the cause directly:
+
+```shell
+podman run --rm -v ~/.config/claude-container/squid.conf:/etc/squid/squid.conf:ro \
+  localhost/claude-container_proxy squid -k parse -f /etc/squid/squid.conf
+```
+
 `--probe` mounts the permissive configuration, which carries no `include` line, so it
 conflicts with `--allow`: a group named alongside it could not take effect.
 
@@ -384,8 +395,17 @@ Config is kept out of your host Claude install: `~/.claude-container.json` and
   yet.
 - **Only `SIGINT` is handled.** The runner ignores it so that Ctrl-C reaches Claude Code
   and the gateway is still torn down and logged afterwards, which is what the shell
-  version got from its `INT` trap. A `SIGTERM` or `SIGKILL` to the runner still leaves the
-  proxy running.
+  version got from its `INT` trap. A `SIGTERM` or `SIGKILL` to the runner leaves both the
+  proxy and the workspace container running: a terminal closed on an interactive session
+  has been observed leaving a workspace container up for as long as the session was
+  forgotten, since `--rm` on `podman compose run` only fires on an orderly exit. Clear
+  them with
+  `podman ps -a --filter label=io.podman.compose.project=claude-container -q | xargs -r podman rm -f`.
+- **A dead proxy does not always keep its log.** `podman logs` returns squid's `FATAL:`
+  diagnostic for a container started with `podman run`, and has been observed returning
+  nothing for the compose-created proxy in the same state, so `GATEWAY DID NOT START` can
+  arrive without the cause under it. The verdict is unaffected; only the explanation is
+  lost, and the report names the command that recovers it.
 
 ## Hardening
 

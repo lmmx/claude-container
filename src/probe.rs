@@ -190,11 +190,11 @@ pub fn report(log: &str, outcome: &Outcome) -> String {
 
     let v = verdict(log, outcome);
     match &v {
+        Verdict::GatewayDown(l) if l.trim().is_empty() => {
+            s.push_str("  the proxy container is not running, and its log came back empty\n");
+        }
         Verdict::GatewayDown(l) => {
             s.push_str("  the proxy container is not running; its output, verbatim:\n\n");
-            if l.trim().is_empty() {
-                s.push_str("  | (nothing)\n");
-            }
             for line in l.lines() {
                 s.push_str(&format!("  | {line}\n"));
             }
@@ -216,14 +216,30 @@ pub fn report(log: &str, outcome: &Outcome) -> String {
 
     s.push_str("\n  verdict: ");
     match &v {
-        Verdict::GatewayDown(_) => {
+        Verdict::GatewayDown(l) => {
             s.push_str("GATEWAY DID NOT START\n");
             s.push_str(
                 "  The proxy exited rather than serving, so the run had no way out and the\n\
-                 \x20 client is not implicated. Squid names the cause in the output above:\n\
-                 \x20 a `FATAL:` line is a configuration it refused to load, and the mounted\n\
-                 \x20 files are the allowlist and the generated --allow fragment.\n",
+                 \x20 client is not implicated. The files it was given are the allowlist and\n\
+                 \x20 the generated --allow fragment.\n",
             );
+            if l.trim().is_empty() {
+                // Claiming the cause is stated above when nothing is above would repeat
+                // the defect this verdict exists to fix, one level down.
+                s.push_str(
+                    "  `podman logs` returned nothing for the exited proxy, so squid's own\n\
+                     \x20 message is not quoted here. Read it by parsing the allowlist with the\n\
+                     \x20 proxy image directly:\n\
+                     \x20     podman run --rm -v ~/.config/claude-container/squid.conf:\\\n\
+                     \x20       /etc/squid/squid.conf:ro localhost/claude-container_proxy \\\n\
+                     \x20       squid -k parse -f /etc/squid/squid.conf\n",
+                );
+            } else {
+                s.push_str(
+                    "  Squid names the cause above: a `FATAL:` line is a configuration it\n\
+                     \x20 refused to load.\n",
+                );
+            }
         }
         Verdict::NoTraffic => {
             s.push_str("NO PROXY TRAFFIC\n");
@@ -429,6 +445,24 @@ mod tests {
         assert!(r.contains("GATEWAY DID NOT START"), "{r}");
         assert!(r.contains("Bungled /etc/squid/conf.d/allow.conf"), "{r}");
         assert!(!r.contains("NO PROXY TRAFFIC"), "{r}");
+    }
+
+    #[test]
+    fn a_dead_gateway_with_no_log_says_so_rather_than_pointing_at_nothing() {
+        let r = report(
+            "",
+            &Outcome {
+                gateway_running: false,
+                end: RunEnd::Exited(1),
+                elapsed: Duration::from_millis(400),
+                self_test: true,
+            },
+        );
+        assert!(r.contains("GATEWAY DID NOT START"), "{r}");
+        assert!(r.contains("log came back empty"), "{r}");
+        assert!(r.contains("squid -k parse"), "{r}");
+        // The claim only holds when there is something above to read.
+        assert!(!r.contains("Squid names the cause above"), "{r}");
     }
 
     #[test]
