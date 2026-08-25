@@ -114,6 +114,11 @@
 - `assets/git-gateway-entrypoint` reads `GIT_GATEWAY_POLICY`, `GIT_GATEWAY_SSHD`,
   `GIT_GATEWAY_KEY_SRC` and `GIT_GATEWAY_KEY` as overrides, which is what lets the test suite
   run it outside a container
+- A `--build --github=push --git-repo lmmx/scratch-repo-pub` run pushed a commit from the
+  workspace to `github.com/lmmx/scratch-repo-pub` through the sidecar, which is the first git
+  operation to cross it
+- `assets/Dockerfile.gitgateway:6-8` pins `openssh-server=9.7_p1-r5` and
+  `openssh-client-default=9.7_p1-r5`, which `apk add` resolved against `alpine:3.20`
 - `assets/git-policy-test.sh` runs 29 cases and passes 29 of 29 in the development
   container: five drive `GIT_GATEWAY_POLICY` with the environment unset, and three run
   `git-gateway-entrypoint` and then `git-policy` under `env -i`, which is the handoff no
@@ -191,19 +196,12 @@
 ## Missing
 
 - The development container carries no cargo, rustc or rustup — every cargo invocation in
-  this entry ran on the host, and `main.rs:415-437`, `egress.rs:102-124` and the port
-  constant in `gitgateway.rs:31` have been written without `cargo check` run over them
-- No git operation has crossed the sidecar after the port change, and the run that reported
-  `git-gateway is not serving` is the last one recorded here
-- No git operation has crossed the sidecar: `git-policy` has run against a stub `ssh` and
-  against no real one
+  this entry ran on the host
 - `--probe` declares `conflicts("--allow")` and declares no conflict with `--github`,
   which implies the `github` group at run time rather than at parse time (cli.rs:141-146,
   main.rs:72) — a `--probe --github` run writes a fragment the mounted
   `squid.permissive.conf` carries no `include` line to reach
-- The `openssh-server=9.7_p1-r4` and `openssh-client-default=9.7_p1-r4` pins in
-  `assets/Dockerfile.gitgateway:6-8` follow the pinning style of `assets/Dockerfile.proxy`
-  and have not been checked against `apk policy` for `alpine:3.20`
+- `--git-key` has been exercised with one unencrypted ed25519 key and no other key type
 - The workspace does not verify the sidecar's host key: `gitgateway::ssh_client_config`
   emits `StrictHostKeyChecking no` and `UserKnownHostsFile /dev/null`
   (gitgateway.rs:159-171)
@@ -218,11 +216,8 @@
 
 ## Divergence
 
-- `README.md:157-240` documents `--github`, `--github=push`, `--git-key` and `--git-repo`
-  as working commands, and no invocation of any of them has run
 - `README.md:185-215` documents the sidecar's startup output verbatim, and that text is
-  reproduced from `gitgateway::Session::describe` (gitgateway.rs:123-138) rather than from
-  an observed run
+  reproduced from `gitgateway::Session::describe` rather than from an observed run
 - `docs/plans/2026-08-25-git-sidecar.md:118-121` records `--git-gateway[=push]` as the flag
   name, and the implemented flag is `--github[=push]`
 - `docs/plans/2026-08-25-git-sidecar.md:123-125` records that the sidecar implies neither
