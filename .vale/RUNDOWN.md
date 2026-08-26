@@ -354,3 +354,109 @@ keep and they catch drift in comments not yet written, which is the case the
 hook exists for.
 
 `cargo test` passes 103 tests and `cargo fmt --check` is clean.
+
+---
+
+# Follow-up: when a lint fix is the wrong move
+
+## The measurement
+
+Every comment edit made in this repo from lint output, classified by shape:
+
+| shape | count | example |
+| ----- | ----: | ------- |
+| **A** one word, the suggested one, nothing else changed | **9** | `carries` -> `contains` |
+| **B** one word, a different one | 7 | `holds` -> `has`, `carries` -> `serves` |
+| **C** sentence restructured | ~16 | "the log worth reading is usually the one a container wrote on its way out" -> "a container that has exited still has the log worth reading" |
+
+The A row is the problem. All nine are the same edit: a generic transport verb
+traded for a generic containment verb. "The sidecar **carries** git" became "The
+sidecar **contains** git". The alert cleared; the sentence says exactly what it
+said before. Those nine are the weakest edits in the history, and they were made
+by a reviewer trying to be careful, with the diff read line by line. An agent
+optimising to clear a hook would produce that shape far more often.
+
+The C row is where the value is, and none of those edits could have been reached
+by taking the suggested word.
+
+## Four cases where no word swap is the right fix
+
+1. **The flagged word is the precise term.** `prompt` in the Claude Code sense,
+   `Effective uid` as POSIX, `key` for SSH keys. The fix is an exception, not an
+   edit.
+2. **The metaphor is doing real work.** "Content the mount does not **carry**"
+   uses the transport sense correctly -- the mount conveys content across a
+   boundary. Swapping to "contain" loses the direction of travel. The rewrite
+   that worked, "fails to bring in", kept the transport and dropped the vagueness.
+3. **The comment should be deleted, not reworded.** If a comment narrates the
+   line below it, every word swap is a hack by construction. `Vocab.Narration`
+   exists for this and says "delete" in its message.
+4. **The sentence is fine and the word is a coincidence.** 749 of the 773 alerts
+   in the first pass. Rejecting an alert has to be as cheap as taking it, or the
+   pressure is all one way.
+
+## Three mechanisms, in order of leverage
+
+### 1. Stop shipping the answer in the message (done)
+
+The message read `Use '%s' instead of '%s'.` -- an instruction, and the shortest
+path to clearing it is the edit that shape A describes. Since this rule flags
+the right line 95% of the time and names the right word 52%, that message was
+also asserting a coin flip with full confidence. It now reads:
+
+```
+'carries' is an LLM register tell. Say what actually happens;
+'contains' is a suggestion that is right about half the time.
+```
+
+The swap map stays a swap map, so the file is still the flat alphabetised list
+it was meant to be; `%[2]s` and `%[1]s` reorder the pair in the message. What
+changed is that there is no longer a ready-made minimal edit to reach for, and
+the 52% figure is in front of whoever reads the alert.
+
+### 2. Detect the wooden swap mechanically (done)
+
+`.vale/wooden-fixes.sh` takes a git range, pairs removed and added comment lines
+within each hunk, and reports any pair that differs by exactly one token where
+that token pair is a key and its value in the swap map. Run against this repo's
+own rewrite commits it finds all nine shape-A edits and none of the other 23.
+
+```
+$ .vale/wooden-fixes.sh a99961c~1..df30e72
+src/allow.rs
+  carries -> contains
+    - The sidecar carries git and nothing else, so a session told it works with GitHub still
+    + The sidecar contains git and nothing else, so a session told it works with GitHub still
+```
+
+It does not judge. A one-word swap is sometimes exactly right, and the script
+says so. What it does is separate the edits that need a human eye from the ones
+that visibly did more than clear the alert -- which is the distinction the alert
+count cannot make on its own. Exits 1 on findings, so it can gate a pre-commit
+hook; it is not wired to one here.
+
+This is a ratchet on the fixer rather than on the text, which is the only place
+a ratchet can catch this. No amount of tuning the rules distinguishes a good
+one-word fix from a wooden one, because the difference is not in the words.
+
+### 3. Prefer frames over words
+
+`Vocab.Constructions` cannot be satisfied by a substitution: "it's not just X,
+it's Y" has no one-token fix, and clearing it requires rewriting the sentence.
+Rules whose only available fix is deletion or restructuring are hack-resistant
+by construction. That is an argument for putting new tells into
+`Constructions.yml` as multi-word frames wherever the tell has a frame, and
+into `LLMRegister.yml` only when it genuinely is one word.
+
+## What is left unsolved
+
+Nothing here detects the second-order case: a rewrite that clears the alert,
+changes several words, and still says nothing more than it did. `Vocab` measures
+the surface. The judgement tier sketched in `REPORT.md` is what would read the
+comment against the code and ask whether it earns its place, and until that
+exists the diff is the only thing that catches it.
+
+There is also no check that a fix does not net to zero across rules -- clearing
+qr0005's "some minutes later" introduced a qr0026 pronoun, and the total alert
+count went up by one. Comparing counts across the whole rule set before and
+after would catch it; the baseline mechanism has the numbers already.
