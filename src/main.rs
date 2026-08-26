@@ -326,6 +326,8 @@ fn git_gateway_env(s: &gitgateway::Session) -> Vec<(String, String)> {
         ("CLAUDE_GIT_AUTHORIZED".into(), p(&s.authorized)),
         ("CLAUDE_GIT_CLIENT_KEY".into(), p(&s.client_key)),
         ("CLAUDE_GIT_SSH_CONFIG".into(), p(&s.ssh_config)),
+        ("CLAUDE_GIT_HOST_KEY".into(), p(&s.host_key)),
+        ("CLAUDE_GIT_KNOWN_HOSTS".into(), p(&s.known_hosts)),
         ("CLAUDE_GIT_INSTEADOF".into(), p(&s.insteadof)),
         ("CLAUDE_GIT_PUSH".into(), s.access.push_env().into()),
         ("CLAUDE_GIT_REPOS".into(), s.repos_env()),

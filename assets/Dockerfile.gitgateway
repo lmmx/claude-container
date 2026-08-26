@@ -60,7 +60,11 @@ RUN adduser -D -H -s /bin/sh gitgw \
 # baked, so no image carries a key and a rebuild is not needed to rotate one.
 COPY sshd_gitgateway.conf /etc/ssh/sshd_config
 
-RUN ssh-keygen -A
+# One key, of the one type sshd_config names, and only so that `sshd -t` has something to
+# validate at build time. The runner mounts this run's key over it at start; if that mount
+# ever fails, the workspace meets a key it did not pin and refuses, which is the direction
+# this should fail in.
+RUN ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/ssh_host_ed25519_key
 
 EXPOSE 2222
 

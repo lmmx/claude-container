@@ -119,6 +119,19 @@
   operation to cross it
 - `assets/Dockerfile.gitgateway:6-8` pins `openssh-server=9.7_p1-r5` and
   `openssh-client-default=9.7_p1-r5`, which `apk add` resolved against `alpine:3.20`
+- `gitgateway::Session::prepare` generates the sidecar's host key as well as the client
+  keypair, and writes `known_hosts` naming it — the runner knows the key before the container
+  exists, so the workspace is handed the answer rather than trusting a first connection
+- `gitgateway::ssh_client_config` emits `StrictHostKeyChecking yes` and a `UserKnownHostsFile`
+  under `/home/node/.ssh`, replacing the `no` and `/dev/null` it emitted before
+- `assets/sshd_gitgateway.conf` names one `HostKey`, and `assets/Dockerfile.gitgateway`
+  generates that one type at build so `sshd -t` has a key to validate — the runner's mount
+  replaces it at start, and a mount that failed leaves a key the workspace refuses
+- `gitgateway::known_hosts_line` writes `[git-gateway]:2222 ssh-ed25519 ...`; ssh consults the
+  bracketed form only when the port is not 22
+- `gitgateway::tests` asserts the client config carries neither `StrictHostKeyChecking no` nor
+  `/dev/null`, that the `known_hosts` entry is bracketed, and that
+  `assets/sshd_gitgateway.conf` names exactly one `HostKey` matching `gitgateway::HOST_KEY`
 - `assets/git-gateway-entrypoint` writes `GIT_GATEWAY_POLICY_OK=1` as the first line of the
   policy file, and `git-policy` denies `no-policy` before reading any other field when that
   marker is absent — an unset push flag denies while an unset repository list permits every
@@ -206,9 +219,6 @@
   main.rs:72) — a `--probe --github` run writes a fragment the mounted
   `squid.permissive.conf` carries no `include` line to reach
 - `--git-key` has been exercised with one unencrypted ed25519 key and no other key type
-- The workspace does not verify the sidecar's host key: `gitgateway::ssh_client_config`
-  emits `StrictHostKeyChecking no` and `UserKnownHostsFile /dev/null`
-  (gitgateway.rs:159-171)
 - The sidecar reads a key file and has no path for an `SSH_AUTH_SOCK` forwarded from the
   host, so a passphrase-protected key has no mode that works
 - `gh` and the GitHub API reach `api.github.com` through squid with no credential, so

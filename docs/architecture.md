@@ -94,11 +94,18 @@ and lands in the egress log. Gateway traffic goes out directly and is accounted 
 Anything reasoning about "what left the machine" has to read both, and `--probe` currently
 reads only the first.
 
-**The workspace does not authenticate the gateway.** The generated client config does not
-verify the sidecar's host key. This is deliberate -- the key is regenerated per image build,
-and `caged` holds only the workspace and the two bridges -- and it is the same trust already
-extended to the proxy, which is reached with no authentication at all. It is still the weakest
-link in the chain, and pinning it means reading the key out of the container after start.
+**The gateway's identity is generated, not discovered.** The workspace verifies the sidecar's
+host key, which is only possible because the runner generates that key rather than letting the
+image build one: a key made before the container starts can be written into the workspace's
+`known_hosts` in advance, so there is no first connection to trust. Two things hold this up and
+both are load-bearing -- sshd is configured with exactly one `HostKey`, since it offers every
+key it holds and a client that pinned one of several would reject the others with a warning
+indistinguishable from an attack; and the `known_hosts` entry is spelled `[host]:port`, which
+is the only form ssh consults when the port is not 22.
+
+**The proxy is still reached with no authentication.** The workspace trusts whatever answers
+to `proxy:3128`. That is the same trust the gateway no longer requires, and it is the weakest
+remaining link on `caged`.
 
 **Containment rests on two mechanisms, not three.** The gateway account has a real shell,
 because sshd runs a forced command *through* the login shell. What prevents a session from
