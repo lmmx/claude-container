@@ -128,15 +128,16 @@ and the rule turned back on.
 
 ### What fires on the real code
 
-`vale src tests examples`, with the shipped configuration: **30 alerts across
-11 files**. With every rule enabled including the disabled six: **774**. That
+`vale src tests examples`, with the shipped configuration: **29 alerts across
+10 files**. With every rule enabled including the disabled six: **774** (measured before
+`npm` was added to `accept.txt`, which removed the one spelling hit). That
 gap is the disable decision paying for itself.
 
 | rule | hits (shipped) | hits (all rules on) |
 | ---- | -------------: | ------------------: |
 | `Vocab.LLMRegister` | 22 | 22 |
 | `Incose.qr0036_quantification_measurable` | 7 | 7 |
-| `Incose.qr0014_nonambiguity_correctspelling` | 1 | 1 |
+| `Incose.qr0014_nonambiguity_correctspelling` | 0 | 0 |
 | `Incose.qr0026_completeness_avoidpronouns` | off | 390 |
 | `Incose.qr0020_singularity_avoidcombinators` | off | 295 |
 | `Incose.qr0034_quantifiers_universals` | off | 40 |
@@ -324,7 +325,7 @@ Not built. The interface it would need:
 - **Output.** One verdict per (block, rule) with the rule id, conforming or
   nonconforming, and a one-sentence reason quoting the offending span -- the
   same shape Vale emits, so both tiers can be read together.
-- **Gate.** The same eval harness applies: the 9 judgement rules have 23
+- **Gate.** The same eval harness applies: the 9 judgement rules have 22
   exemplars between them, already extracted as fixtures by `run.sh`, so the
   reviewer can be scored on labelled data before it is trusted. That should be
   built before the reviewer is wired to anything.
