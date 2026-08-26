@@ -78,18 +78,36 @@ impl Session {
     }
 }
 
-/// Capture the proxy's logs under a header, then bring the stack down.
+/// Capture what the sidecars logged under a header, then bring the stack down.
+///
+/// `down` removes the containers, and a removed container's log goes with it. Anything not
+/// read here is not readable afterwards -- which is why a `podman logs` run after a session
+/// reports no such container rather than reporting what went wrong during it.
 pub fn teardown(env: &Env, files: &[PathBuf], session: &Session) {
     let path = log_path();
-    match proxy_container(env, Scope::Any) {
-        Some(cid) => {
-            let logs = podman::quiet_combined(env, &["logs", &cid]).unwrap_or_default();
-            match append(&path, &session.header(), &logs) {
-                Ok(()) => eprintln!("egress log appended to {}", path.display()),
-                Err(e) => eprintln!("WARNING: could not write {}: {e}", path.display()),
-            }
+    let mut body = match proxy_container(env, Scope::Any) {
+        Some(cid) => podman::quiet_combined(env, &["logs", &cid]).unwrap_or_default(),
+        None => {
+            eprintln!("WARNING: no proxy container found to log");
+            String::new()
         }
-        None => eprintln!("WARNING: no proxy container found to log"),
+    };
+
+    // The sidecar's own account of the run, which is where an authentication that failed
+    // inside it is described. Filed under the same header as the proxy's, since both
+    // describe one session and neither survives the `down` below.
+    let sidecar = service_logs(env, crate::gitgateway::SERVICE);
+    if !sidecar.trim().is_empty() {
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(&format!("--- {} ---\n", crate::gitgateway::SERVICE));
+        body.push_str(&sidecar);
+    }
+
+    match append(&path, &session.header(), &body) {
+        Ok(()) => eprintln!("egress log appended to {}", path.display()),
+        Err(e) => eprintln!("WARNING: could not write {}: {e}", path.display()),
     }
 
     let _ = podman::compose(env, files, &["down"])
@@ -100,10 +118,47 @@ pub fn teardown(env: &Env, files: &[PathBuf], session: &Session) {
 
 /// The proxy's log so far, for a caller that wants to read it rather than file it.
 pub fn proxy_logs(env: &Env) -> String {
-    match proxy_container(env, Scope::Any) {
+    service_logs(env, "proxy")
+}
+
+/// A service's log so far, whether or not its container is still running.
+///
+/// `Scope::Any` rather than `Scope::Running`, because the log worth reading is usually the
+/// one a container wrote on its way out.
+pub fn service_logs(env: &Env, service: &str) -> String {
+    match service_container(env, service, Scope::Any) {
         Some(cid) => podman::quiet_combined(env, &["logs", &cid]).unwrap_or_default(),
         None => String::new(),
     }
+}
+
+/// Whether a service's container is serving, rather than merely having been created.
+pub fn service_running(env: &Env, service: &str) -> bool {
+    service_container(env, service, Scope::Running).is_some()
+}
+
+/// Drop a gateway left over from an earlier session, so this run's allowlist is the one
+/// squid reads.
+///
+/// Squid parses its configuration once, at startup. `compose up -d` will not recreate a
+/// container whose service definition is unchanged -- and the definition never changes,
+/// because both the allowlist and the fragment are mounted by fixed paths whose *contents*
+/// vary per run. So a proxy that survived a previous session (which `podman compose run
+/// --rm` permits: it only tears down on an orderly exit) keeps serving that session's
+/// rules, and no amount of rewriting the files on disk reaches it.
+///
+/// Only called when this run actually changed the configuration, rather than on every run:
+/// tearing the gateway down unconditionally would cut off a concurrent session, which
+/// shares the project name.
+pub fn replace_stale_proxy(env: &Env, files: &[PathBuf]) {
+    if proxy_container(env, Scope::Any).is_none() {
+        return;
+    }
+    eprintln!("NOTE: replacing the running gateway so the updated allowlist is read");
+    let _ = podman::compose(env, files, &["down"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 /// Whether the gateway is serving, rather than merely having been created.
@@ -113,7 +168,7 @@ pub fn proxy_logs(env: &Env) -> String {
 /// tally alone cannot tell a client that ignored the proxy from a proxy that was never
 /// there to ignore.
 pub fn proxy_running(env: &Env) -> bool {
-    proxy_container(env, Scope::Running).is_some()
+    service_running(env, "proxy")
 }
 
 /// Which containers a lookup matches.
@@ -126,6 +181,24 @@ enum Scope {
 }
 
 fn proxy_container(env: &Env, scope: Scope) -> Option<String> {
+    service_container(env, "proxy", scope)
+}
+
+/// Remove a sidecar left over from an earlier session.
+///
+/// The git gateway authenticates a keypair generated for one run, so a container that
+/// outlived its run holds the wrong `authorized_keys`. That fails loudly rather than
+/// silently, but it fails as a public key rejection against a key the user never chose,
+/// which is a poor thing to have to diagnose.
+pub fn remove_stale_service(env: &Env, service: &str) {
+    let Some(cid) = service_container(env, service, Scope::Any) else {
+        return;
+    };
+    eprintln!("NOTE: replacing the {service} left by an earlier session");
+    let _ = podman::quiet(env, &["rm", "-f", &cid]);
+}
+
+fn service_container(env: &Env, service: &str, scope: Scope) -> Option<String> {
     let out = podman::quiet(
         env,
         &[
@@ -137,7 +210,7 @@ fn proxy_container(env: &Env, scope: Scope) -> Option<String> {
             "--filter",
             &format!("label=io.podman.compose.project={PROJECT}"),
             "--filter",
-            "label=com.docker.compose.service=proxy",
+            &format!("label=com.docker.compose.service={service}"),
         ],
     )?;
     out.lines()

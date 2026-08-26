@@ -40,6 +40,19 @@ const CACHED: &[(&str, &str)] = &[
         include_str!("../assets/squid.permissive.conf"),
     ),
     (
+        "compose.gitgateway.yml",
+        include_str!("../assets/compose.gitgateway.yml"),
+    ),
+    (
+        "Dockerfile.gitgateway",
+        include_str!("../assets/Dockerfile.gitgateway"),
+    ),
+    (
+        "sshd_gitgateway.conf",
+        include_str!("../assets/sshd_gitgateway.conf"),
+    ),
+    ("git-policy", include_str!("../assets/git-policy")),
+    (
         "verify-egress.sh",
         include_str!("../assets/verify-egress.sh"),
     ),
@@ -86,8 +99,10 @@ impl Assets {
             write_if_changed(&dir.join(name), body);
         }
         // verify-egress.sh is mounted onto PATH inside the container and has to be
-        // executable there.
+        // executable there. git-policy is COPYed into the sidecar image, which preserves
+        // the mode it has here.
         make_executable(&dir.join("verify-egress.sh"));
+        make_executable(&dir.join("git-policy"));
 
         Assets {
             dir,
@@ -121,25 +136,77 @@ impl Assets {
         path
     }
 
-    /// Warn when the user's own baseline predates the include and would silently ignore
-    /// the groups they just asked for.
-    pub fn warn_if_fragment_unreachable(&self, selected: &[String]) {
+    /// Make sure this run's `--allow` groups can actually be reached, repairing a baseline
+    /// that predates the include.
+    ///
+    /// Returns whether the file was changed, which the caller needs in order to know that
+    /// a gateway left running by an earlier session is now serving a stale configuration.
+    ///
+    /// This is the one edit the program makes to a file it otherwise treats as the user's.
+    /// The line it adds is plumbing rather than policy -- it opens nothing by itself, and
+    /// without it every group is inert -- and a config that cannot reach the fragment is
+    /// broken for a reason the user did not choose and cannot see. Warning and proceeding
+    /// was the previous behaviour; it left the failure in place and put the repair on the
+    /// person least placed to know where the line goes.
+    pub fn ensure_fragment_reachable(&self, selected: &[String]) -> bool {
+        use crate::allow::Migration;
+
         if selected.is_empty() {
-            return;
+            return false;
         }
         let Ok(conf) = fs::read_to_string(&self.squid_conf) else {
-            return;
+            return false;
         };
-        if crate::allow::baseline_includes_fragment(&conf) {
-            return;
+
+        match crate::allow::migrate(&conf) {
+            Migration::AlreadyPresent => false,
+            Migration::NoAnchor => {
+                eprintln!(
+                    "WARNING: --allow was given, but {} neither includes the generated",
+                    self.squid_conf.display()
+                );
+                eprintln!(
+                    "         fragment nor has an `http_access deny all` to place it above, so"
+                );
+                eprintln!("         the groups have no effect. Add this line above your denies:");
+                eprintln!("             {}", crate::allow::INCLUDE_LINE);
+                false
+            }
+            Migration::Migrated(text) => {
+                // The backup comes first and a failure to write it cancels the repair: the
+                // whole point is that the user's own allowlist is recoverable afterwards.
+                let backup = self.squid_conf.with_extension("conf.bak");
+                if let Err(e) = fs::write(&backup, &conf) {
+                    eprintln!(
+                        "WARNING: {} needs the include line for --allow to take effect, but",
+                        self.squid_conf.display()
+                    );
+                    eprintln!(
+                        "         {} could not be written ({e}), so it",
+                        backup.display()
+                    );
+                    eprintln!("         was left alone. Add this line above your deny rules:");
+                    eprintln!("             {}", crate::allow::INCLUDE_LINE);
+                    return false;
+                }
+                if let Err(e) = fs::write(&self.squid_conf, text) {
+                    fail(format!(
+                        "could not write {}: {e}",
+                        self.squid_conf.display()
+                    ));
+                }
+                println!(
+                    "MIGRATED: added `{}` to {}",
+                    crate::allow::INCLUDE_LINE,
+                    self.squid_conf.display()
+                );
+                println!(
+                    "          (it predated --allow; previous version at {})",
+                    backup.display()
+                );
+                true
+            }
         }
-        eprintln!(
-            "WARNING: --allow was given, but {} does not include the generated",
-            self.squid_conf.display()
-        );
-        eprintln!("         fragment, so the groups would have no effect. Add this line above");
-        eprintln!("         the `http_access deny` rules:");
-        eprintln!("             {}", crate::allow::INCLUDE_LINE);
     }
 }
 

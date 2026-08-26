@@ -1,0 +1,63 @@
+#!/bin/sh
+# What pid 1 does before becoming sshd.
+#
+# The sidecar's policy arrives as compose environment variables, and sshd hands a session a
+# freshly built environment rather than its own: everything but TZ and the SSH_* it sets
+# itself is dropped. So the policy reaches this process and, without this file, goes no
+# further -- git-policy would read an unset GIT_GATEWAY_PUSH as "no push" and, worse, an
+# unset GIT_GATEWAY_REPOS as "every repository", which is a boundary failing open.
+#
+# Written where the forced command can read it and nothing can edit it: root owns it, 0444.
+# The account sshd drops to has to read it on every request, and must not be able to rewrite
+# the rules it is being held to.
+set -eu
+
+umask 022
+
+# The same default git-policy reads, and the same override, so a test can drive both halves
+# at a path it owns rather than at one only pid 1 can write.
+POLICY=${GIT_GATEWAY_POLICY:-/run/git-gateway.env}
+SSHD=${GIT_GATEWAY_SSHD:-/usr/sbin/sshd}
+
+# Newlines stripped rather than escaped: the file is one key per line, and a value carrying
+# a newline would become a second line that sed would read as another key.
+line() {
+    printf '%s=%s\n' "$1" "$(printf '%s' "$2" | tr -d '\n')"
+}
+
+{
+    # Written first and checked by the gate before anything else: it is the difference
+    # between "this run declared no repository allowlist" and "this run's policy never
+    # arrived". Those are the same empty string in every other field, and they mean opposite
+    # things -- the first permits every repository, the second must permit none.
+    line GIT_GATEWAY_POLICY_OK 1
+    line GIT_GATEWAY_PUSH "${GIT_GATEWAY_PUSH:-0}"
+    line GIT_GATEWAY_REPOS "${GIT_GATEWAY_REPOS:-}"
+    line GIT_GATEWAY_UPSTREAM "${GIT_GATEWAY_UPSTREAM:-git@github.com}"
+} > "$POLICY"
+chmod 0444 "$POLICY"
+
+# The credential, placed where the account that uses it can read it.
+#
+# The mount arrives owned by root: rootless podman maps the invoking user to root inside the
+# container, and the host's key is 0600, so the `gitgw` that git-policy runs as cannot open
+# it. The host file is the user's own ~/.ssh key and is not this program's to re-permission,
+# so the copy is made here instead, while pid 1 is still root and before sshd exists to drop
+# privileges.
+#
+# 0400 and owned by gitgw. The copy does not leave this container, which is the one component
+# that holds the credential by design; what it must not be is unreadable by the only process
+# meant to use it.
+KEY_SRC=${GIT_GATEWAY_KEY_SRC:-/run/secrets/git-key}
+KEY_DST=${GIT_GATEWAY_KEY:-/run/git-key}
+# Mode before owner, and not the other way round: `cap_drop: [ALL]` leaves root without
+# CAP_FOWNER, which is what chmod on someone else's file needs. Root may always chmod a file
+# it still owns, and chown carries the mode across, so the same two calls succeed in this
+# order and fail in the other with `chmod: Operation not permitted`.
+if [ -e "$KEY_SRC" ]; then
+    cp "$KEY_SRC" "$KEY_DST"
+    chmod 0400 "$KEY_DST"
+    chown gitgw "$KEY_DST"
+fi
+
+exec "$SSHD" -D -e -f /etc/ssh/sshd_config

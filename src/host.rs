@@ -132,6 +132,18 @@ pub fn gitconfig() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// Expand a leading `~` against `$HOME`.
+///
+/// Needed because a default supplied by the argument parser is a literal string that no
+/// shell has touched: `--git-key` defaults to `~/.ssh/id_ed25519`, and a path starting with
+/// a tilde is a path that does not exist.
+pub fn expand_tilde(p: &Path) -> PathBuf {
+    match p.strip_prefix("~") {
+        Ok(rest) => home().join(rest),
+        Err(_) => p.to_path_buf(),
+    }
+}
+
 /// Content in a gitconfig that the mount does not carry, or carries too much of.
 ///
 /// Mounting a gitconfig read-only is normally just an identity. It is not always: a

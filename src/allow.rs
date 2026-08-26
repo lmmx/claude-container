@@ -63,6 +63,23 @@ pub fn find(name: &str) -> Option<&'static Group> {
     GROUPS.iter().find(|g| g.name == name)
 }
 
+/// The groups a run opens, with `--github`'s implication folded in.
+///
+/// The sidecar carries git and nothing else, so a session told it works with GitHub still
+/// needs the hostnames for `gh`, the API and release downloads, which are HTTPS through
+/// squid and have no other path. Asking the user for `--allow github` as well would be
+/// asking twice for one decision.
+///
+/// Idempotent, so `--github --allow github` opens the group once rather than emitting a
+/// duplicate ACL.
+pub fn with_github_implied(selected: &[String], github: bool) -> Vec<String> {
+    let mut v = selected.to_vec();
+    if github && !v.iter().any(|g| g == "github") {
+        v.push("github".into());
+    }
+    v
+}
+
 /// The squid fragment for the selected groups.
 ///
 /// Always produces a file, including when nothing is selected: the baseline `include`s
@@ -101,6 +118,83 @@ pub fn baseline_includes_fragment(conf: &str) -> bool {
         .any(|l| !l.starts_with('#') && l.contains("conf.d/allow.conf"))
 }
 
+/// What repairing a baseline that predates the include would do to it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Migration {
+    /// The include is already live; nothing to do.
+    AlreadyPresent,
+    /// The repaired text, to be written in place of the original.
+    Migrated(String),
+    /// No `http_access deny all` to anchor against, so the position cannot be inferred.
+    NoAnchor,
+}
+
+/// The comment written above an inserted include, so the edit explains itself in situ.
+const MIGRATION_NOTE: &[&str] = &[
+    "",
+    "# Added by claude-container: host groups opted in with --allow are compiled into",
+    "# this file on each run. It must stay above the deny rules below, or its allows",
+    "# would never be reached.",
+];
+
+/// Repair a baseline that cannot reach the fragment.
+///
+/// `seed_squid_conf` writes this file once and never again, so a config seeded before
+/// `--allow` existed has no include line and no way to acquire one. Warning about that was
+/// the previous behaviour and it was the wrong call: it left the user hand-editing a file
+/// the program is perfectly able to repair, and a warning among the startup output is
+/// easily missed -- which is exactly how a run reports groups as active while opening
+/// nothing.
+///
+/// The insertion point is the first `http_access deny all`. That is the terminal
+/// catch-all: everything below it is unreachable, so an allow must go above it. It is
+/// specifically *not* the first `http_access deny` of any kind, because the baseline opens
+/// with `http_access deny CONNECT !SSL_ports` -- inserting above that would hoist the
+/// group allows over the port restriction and permit CONNECT to any port on a named host,
+/// which is a weaker boundary than the one the user has.
+///
+/// Anything the user put between the two is preserved and still evaluated first, so a
+/// hand-written deny keeps beating a group opened here.
+pub fn migrate(conf: &str) -> Migration {
+    if baseline_includes_fragment(conf) {
+        return Migration::AlreadyPresent;
+    }
+    let Some(anchor) = conf.lines().position(is_deny_all) else {
+        return Migration::NoAnchor;
+    };
+
+    let mut out: Vec<&str> = Vec::new();
+    for (i, line) in conf.lines().enumerate() {
+        if i == anchor {
+            out.extend_from_slice(MIGRATION_NOTE);
+            out.push(INCLUDE_LINE);
+        }
+        out.push(line);
+    }
+    let mut text = out.join("\n");
+    if conf.ends_with('\n') {
+        text.push('\n');
+    }
+    Migration::Migrated(text)
+}
+
+/// `http_access deny all`, whatever the spacing, and not commented out.
+///
+/// Matched on the split words rather than the raw string because squid does not care how
+/// its directives are spaced, and a config that says `http_access  deny   all` is the same
+/// config.
+fn is_deny_all(line: &str) -> bool {
+    let l = line.trim();
+    if l.starts_with('#') {
+        return false;
+    }
+    let mut w = l.split_whitespace();
+    matches!(
+        (w.next(), w.next(), w.next(), w.next()),
+        (Some("http_access"), Some("deny"), Some("all"), None)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,11 +230,112 @@ mod tests {
     }
 
     #[test]
+    fn github_implies_its_own_host_group() {
+        // The sidecar carries git; gh, the API and releases still go through squid.
+        assert_eq!(with_github_implied(&[], true), vec!["github".to_string()]);
+        assert!(with_github_implied(&[], false).is_empty());
+    }
+
+    #[test]
+    fn saying_it_twice_opens_the_group_once() {
+        let both = with_github_implied(&["github".to_string()], true);
+        assert_eq!(both, vec!["github".to_string()]);
+        // and the fragment carries one acl, not two
+        assert_eq!(fragment(&both).matches("acl cc_github").count(), 1);
+    }
+
+    #[test]
+    fn an_unrelated_group_survives_the_implication() {
+        let v = with_github_implied(&["npm".to_string()], true);
+        assert_eq!(v, vec!["npm".to_string(), "github".to_string()]);
+    }
+
+    #[test]
     fn the_include_is_detected_only_when_it_is_live() {
         assert!(baseline_includes_fragment(INCLUDE_LINE));
         assert!(!baseline_includes_fragment(
             "# include /etc/squid/conf.d/allow.conf"
         ));
         assert!(!baseline_includes_fragment("http_port 3128"));
+    }
+
+    /// A baseline as it was seeded before `--allow` existed.
+    const PRE_ALLOW: &str = "\
+http_port 3128
+
+acl SSL_ports port 443
+acl CONNECT   method CONNECT
+
+acl anthropic_api dstdomain api.anthropic.com
+
+http_access deny  CONNECT !SSL_ports
+http_access allow CONNECT anthropic_api
+http_access deny  !CONNECT
+http_access deny  all
+
+cache deny all
+";
+
+    #[test]
+    fn migrating_inserts_the_include_above_the_catch_all() {
+        let Migration::Migrated(out) = migrate(PRE_ALLOW) else {
+            panic!("expected a migration");
+        };
+        let lines: Vec<&str> = out.lines().collect();
+        let inc = lines.iter().position(|l| *l == INCLUDE_LINE).unwrap();
+        let deny_all = lines.iter().position(|l| is_deny_all(l)).unwrap();
+        assert!(inc < deny_all, "the include must precede `deny all`");
+
+        // and below the port restriction, which it must not be hoisted over
+        let ssl = lines
+            .iter()
+            .position(|l| l.contains("CONNECT !SSL_ports"))
+            .unwrap();
+        assert!(
+            ssl < inc,
+            "the include must not precede the port restriction"
+        );
+    }
+
+    #[test]
+    fn a_migrated_baseline_now_reaches_the_fragment() {
+        let Migration::Migrated(out) = migrate(PRE_ALLOW) else {
+            panic!("expected a migration");
+        };
+        assert!(baseline_includes_fragment(&out));
+        // and is idempotent: a second pass finds nothing to do
+        assert_eq!(migrate(&out), Migration::AlreadyPresent);
+    }
+
+    #[test]
+    fn migrating_preserves_every_original_line() {
+        let Migration::Migrated(out) = migrate(PRE_ALLOW) else {
+            panic!("expected a migration");
+        };
+        for line in PRE_ALLOW.lines() {
+            assert!(out.contains(line), "lost line: {line:?}");
+        }
+        assert!(out.ends_with('\n'), "trailing newline should survive");
+    }
+
+    #[test]
+    fn a_config_with_no_catch_all_is_left_alone() {
+        // Nothing to anchor against: squid denies by default after the last rule, but
+        // guessing a position in someone else's file is how a boundary gets weakened.
+        assert_eq!(
+            migrate("http_port 3128\nhttp_access allow CONNECT anthropic_api\n"),
+            Migration::NoAnchor
+        );
+    }
+
+    #[test]
+    fn the_catch_all_is_matched_regardless_of_spacing() {
+        assert!(is_deny_all("http_access  deny   all"));
+        assert!(is_deny_all("  http_access deny all  "));
+        assert!(!is_deny_all("# http_access deny all"));
+        // not the catch-all: these have an ACL and must not be treated as the anchor
+        assert!(!is_deny_all("http_access deny all_hosts"));
+        assert!(!is_deny_all("http_access deny CONNECT !SSL_ports"));
+        assert!(!is_deny_all("http_access deny !CONNECT"));
     }
 }

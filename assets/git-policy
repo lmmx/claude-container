@@ -1,0 +1,160 @@
+#!/bin/sh
+# The forced command on the git-gateway's authorized_keys entry.
+#
+# sshd never runs what the workspace sends. It runs this, with the client's string in
+# SSH_ORIGINAL_COMMAND, and this decides whether the request becomes an outbound
+# connection. That indirection is the whole boundary: the real key is readable here and
+# nowhere the agent can reach, and the only operations it can be used for are the ones
+# below.
+#
+# Git names its operations in the SSH exec request, which is why this can discriminate at
+# all -- `git-upload-pack` is a fetch, `git-receive-pack` is a push -- and why the sidecar
+# needs no TLS interception to see them.
+#
+# Written for /bin/sh, and specifically without `eval` at any point. The input is attacker
+# controlled by construction: it arrives from the container this program exists to contain.
+
+set -eu
+
+KNOWN_HOSTS=${GIT_GATEWAY_KNOWN_HOSTS:-/etc/ssh/github_known_hosts}
+# Not the mount at /run/secrets/git-key, which arrives root-owned and 0600 and which this
+# account cannot open. The entrypoint copies it here as gitgw before sshd starts.
+KEY=${GIT_GATEWAY_KEY:-/run/git-key}
+
+# The policy this run is held to, which does not arrive in the environment.
+#
+# sshd builds a session's environment rather than passing its own, so the compose variables
+# that carry the policy reach pid 1 and stop there. The entrypoint writes them to a file on
+# its way to becoming sshd, and they are read back here per request.
+#
+# `sed`, never `.` or `eval`: the repository list came from the command line of the run, and
+# sourcing it would be the eval this file is written without. The environment is still
+# consulted as a fallback, which is what the test suite drives and what a `podman run` of
+# this image by hand would set; it cannot be reached by the workspace, since `restrict` and
+# `PermitUserEnvironment no` leave the client no way to set a variable on this session.
+POLICY=${GIT_GATEWAY_POLICY:-/run/git-gateway.env}
+
+policy() {
+    filed=''
+    if [ -r "$POLICY" ]; then
+        filed=$(sed -n "s/^$1=//p" "$POLICY" | head -n 1)
+    fi
+    if [ -n "$filed" ]; then
+        printf '%s' "$filed"
+        return
+    fi
+    # Spelled out rather than looked up through `eval`, which this file does not use.
+    case "$1" in
+        GIT_GATEWAY_POLICY_OK) printf '%s' "${GIT_GATEWAY_POLICY_OK:-}" ;;
+        GIT_GATEWAY_PUSH) printf '%s' "${GIT_GATEWAY_PUSH:-}" ;;
+        GIT_GATEWAY_REPOS) printf '%s' "${GIT_GATEWAY_REPOS:-}" ;;
+        GIT_GATEWAY_UPSTREAM) printf '%s' "${GIT_GATEWAY_UPSTREAM:-}" ;;
+    esac
+}
+
+POLICY_OK=$(policy GIT_GATEWAY_POLICY_OK)
+PUSH=$(policy GIT_GATEWAY_PUSH)
+REPOS=$(policy GIT_GATEWAY_REPOS)
+UPSTREAM=$(policy GIT_GATEWAY_UPSTREAM)
+UPSTREAM=${UPSTREAM:-git@github.com}
+
+log() {
+    printf '%s git-gateway %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
+}
+
+# Refusals are told to the client as well as the log: a git that fails with no reason sends
+# the user looking at the network, which is the wrong place when this is what stopped them.
+deny() {
+    log "DENY $1"
+    printf 'claude-container: %s\n' "$2" >&2
+    exit 1
+}
+
+cmd=${SSH_ORIGINAL_COMMAND:-}
+[ -n "$cmd" ] || deny "no-command" "this gateway carries git only; interactive ssh is refused"
+
+# ---- the operation ----
+
+op=${cmd%% *}
+case "$op" in
+    git-upload-pack | git-upload-archive) access=read ;;
+    git-receive-pack) access=write ;;
+    *) deny "unknown-op ${op}" "refused: only git fetch and push are carried" ;;
+esac
+
+# ---- the repository ----
+
+# Git sends exactly one argument, single quoted. Anything else is not git, so it is not
+# parsed leniently: a second argument is where a smuggled command would live.
+rest=${cmd#"$op"}
+rest=${rest# }
+case "$rest" in
+    "'"*"'") : ;;
+    *) deny "malformed-request" "refused: the request was not a bare git operation" ;;
+esac
+repo=${rest#\'}
+repo=${repo%\'}
+
+# The quote stripping above is satisfied by `'/a' rm -rf '/b'`, which starts and ends with a
+# quote and is two arguments. The character allowlist is what actually rejects it: no quote,
+# space, semicolon, backtick or dollar survives, so no second word can exist.
+case "$repo" in
+    *[!A-Za-z0-9._/-]*) deny "bad-path" "refused: the repository path is not a plain path" ;;
+    *..*) deny "traversal ${repo}" "refused: the repository path traverses" ;;
+    "") deny "empty-path" "refused: no repository named" ;;
+esac
+
+# `/lmmx/repo.git`, `lmmx/repo.git` and `lmmx/repo` are one repository; policy compares the
+# normalized form so a rule cannot be evaded by spelling.
+norm=${repo#/}
+norm=${norm%.git}
+
+# ---- policy ----
+
+# Nothing is carried for a run whose policy did not reach this program.
+#
+# Every other field defaults to something on its own, and those defaults do not agree about
+# what an absence means: an unset push flag denies, while an unset repository list means "no
+# allowlist was configured" and permits every repository the key can reach. One missing file
+# would therefore fail closed in one direction and open in the other. This is the field whose
+# absence is unambiguous, and it is checked before any of them.
+if [ "$POLICY_OK" != "1" ]; then
+    deny "no-policy" "refused: this run's policy did not reach the gateway"
+fi
+
+if [ "$access" = write ] && [ "${PUSH:-0}" != "1" ]; then
+    deny "push-disabled ${norm}" "push refused: this run started without --github=push"
+fi
+
+# An empty allowlist means every repository the key reaches, which is the weaker default and
+# is reported as such by the runner rather than hidden here.
+if [ -n "${REPOS:-}" ]; then
+    permitted=0
+    for r in $REPOS; do
+        r=${r#/}
+        r=${r%.git}
+        if [ "$r" = "$norm" ]; then
+            permitted=1
+            break
+        fi
+    done
+    [ "$permitted" = 1 ] || deny "repo-not-allowed ${norm}" \
+        "refused: ${norm} is not among the repositories this run may reach"
+fi
+
+[ -r "$KEY" ] || deny "no-key" "the gateway has no readable credential mounted"
+
+# ---- out ----
+
+log "ALLOW ${access} ${op} ${norm}"
+
+# argv, not a shell string: the remote command is rebuilt from the two values that were
+# validated above rather than forwarded as received.
+exec ssh \
+    -i "$KEY" \
+    -o IdentitiesOnly=yes \
+    -o BatchMode=yes \
+    -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$KNOWN_HOSTS" \
+    "$UPSTREAM" \
+    "$op '$repo'"

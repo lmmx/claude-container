@@ -45,6 +45,8 @@ pub struct Plan {
 /// generated YAML is a function of these values alone and can be asserted on directly.
 pub struct PlanInput<'a> {
     pub gateway: bool,
+    /// Whether the git sidecar's layer joins the stack.
+    pub git_gateway: bool,
     pub headless: bool,
     pub ro_workspace: bool,
     pub workspace: &'a Path,
@@ -59,6 +61,11 @@ pub fn plan(assets: &Assets, input: PlanInput<'_>) -> Plan {
     let mut files = vec![assets.compose_file("compose.yml")];
     if input.gateway {
         files.push(assets.compose_file("compose.locked.yml"));
+    }
+    // After the locked layer, which is what declares `caged` for it to join, and before
+    // the generated one, which stays last.
+    if input.git_gateway {
+        files.push(assets.compose_file("compose.gitgateway.yml"));
     }
     if input.headless {
         files.push(assets.compose_file("compose.headless.yml"));
