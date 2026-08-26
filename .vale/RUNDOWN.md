@@ -1,0 +1,241 @@
+# What the lint actually changed, rule by rule
+
+Run over `src/`, `tests/` and `examples/` with every rule enabled, including the
+six disabled in `.vale.ini`, so each rule could be judged on its own output
+rather than on the eval score. 773 alerts before, 750 after; **24 comment edits**.
+
+Every alert was read and given a verdict. "Acted on" means the comment changed;
+"rejected" means the alert was read and the comment left alone, with the reason
+recorded below.
+
+| rule | alerts | acted on | rejected | hit rate |
+| ---- | -----: | -------: | -------: | -------: |
+| `Vocab.LLMRegister` | 22 | 21 | 1 | **95%** |
+| `Incose.qr0007_precision_avoidadverbs` | 1 | 1 | 0 | **100%** |
+| `Incose.qr0005_precision_quantify` | 18 | 2 | 16 | 11% |
+| `Incose.qr0036_quantification_measurable` | 7 | 0 | 7 | 0% |
+| `Incose.qr0034_quantifiers_universals` | 40 | 0 | 40 | 0% |
+| `Incose.qr0020_singularity_avoidcombinators` | 295 | 0 | 295 | 0% |
+| `Incose.qr0026_completeness_avoidpronouns` | 390 | 0 | 390 | 0% |
+| **total** | **773** | **24** | **749** | **3%** |
+
+`Vocab.Narration` fired zero times. No comment in this codebase opens by
+narrating the line below it.
+
+---
+
+## `Vocab.LLMRegister` -- 21 of 22, the only rule that earns its place
+
+The one rule where nearly every alert pointed at a real weakness. Sample of what
+changed:
+
+| file | before | after |
+| ---- | ------ | ----- |
+| `src/mounts.rs:3` | the kernel boundary and **holds** against anything the agent spawns | ...and **is enforced** against... |
+| `src/mounts.rs:5` | a mount outside `/workspace` **carries no agent-reachable path** | ...**is not reachable by the agent** |
+| `src/host.rs:147` | Content the mount does not **carry**, or **carries** too much of | ...**fails to bring in**, or **brings in** too much of |
+| `src/cli.rs:122` | the gateway **carries** any repository the key reaches | the gateway **serves** any repository... |
+| `src/cli.rs:236` | json **carries** cost, duration, turn count | json **reports** cost, duration, turn count |
+| `src/probe.rs:464` | The claim only **holds** when there is something above to read | The claim **is only true** when... |
+| `src/gitgateway.rs:190` | is **simply** never consulted on port 2222 | is never consulted on port 2222 |
+
+### The finding that matters: the swap word is right about half the time
+
+Of the 21 alerts acted on, the suggested replacement was used verbatim **11
+times**; the other **10** needed a different word entirely.
+
+| suggested swap | used as-is | needed something else |
+| -------------- | ---------: | --------------------: |
+| `carries: contains` | 8 | 4 (`serves`, `reports`, `brings in`, `is reachable by`) |
+| `holds: stores` | 1 | 5 (`is enforced`, `is configured with`, `has` ×2, `is only true`) |
+| `just: only` | 2 | 0 |
+| `simply: only` | 0 | 1 (deleted, which is what the file comment predicted) |
+
+`holds` is the problem case: 1 of 6 was a storage sense. The other five were
+*holds* meaning "remains in force", "is true", or plain "has". Substituting
+`stores` into any of them would have produced nonsense.
+
+**So the rule's value is the flag, not the fix.** As a detector of "this
+sentence is doing something vague with a vivid verb" it hit 21 of 22. As a
+source of the replacement word it was right 52% of the time. That is fine for a
+human reading a diff and wrong for anything that auto-applies.
+
+### The one rejection
+
+`src/gitgateway.rs:154` -- "What the run should say about the boundary it **just**
+widened." Here `just` is temporal, not filler. The swap list cannot tell the two
+senses apart, so this alert stays in `.vale/baseline.tsv` rather than being
+written around. It is the entire remaining baseline.
+
+### Two concrete fixes to the swap list
+
+1. **No lemmatisation.** `src/host.rs:150` still reads "a `url.*.insteadOf`
+   rewrite can **carry** a token inline" -- untouched, because the swap key is
+   `carries` and Vale word-bounds it. Singular/plural and tense variants each
+   need their own key, or a regex key like `'carr(?:y|ies|ied)'`.
+2. **`holds` and `just` are polysemous** and should be narrowed to their filler
+   senses, e.g. `just a`, `just an`, `just the` rather than bare `just`.
+
+---
+
+## `Incose.qr0007_precision_avoidadverbs` -- 1 of 1
+
+One alert, one real improvement, and the best single edit in the diff:
+
+```
+- because the log worth reading is usually the one a container wrote on its way out.
++ because a container that has exited still has the log worth reading.
+```
+
+Removing the hedge forced the sentence to say the thing the hedge was standing
+in for. This is the rule working exactly as the catalogue intends. One data
+point is not a result, but it is the right kind of one.
+
+---
+
+## `Incose.qr0005_precision_quantify` -- 2 of 18
+
+Two genuine:
+
+```
+- /// Traffic reached the proxy and some of it was refused.
++ /// Traffic reached the proxy and at least one request was refused.
+
+- /// the first thing to notice is the workspace some minutes later
++ /// the first thing to notice is the workspace, when it reaches for the sidecar
+```
+
+The first is now checkable against `Denied(Vec<HostTally>)`. The second names
+the trigger instead of a duration nobody can verify.
+
+Sixteen rejections, all from two tokens:
+
+- **`about` (5)** -- every one a preposition: "Facts **about** the host", "What
+  the header records **about** a run", "a statement **about** the session". The
+  catalogue means *approximately*. In comment prose that sense is rare and the
+  preposition is constant.
+- **`any` (7)** -- every one a legitimate universal: "**any** further ones are
+  mounted", "permit CONNECT to **any** port on a named host", "flags in **any**
+  position".
+- **`Effective` (1)** -- `src/host.rs:52`, "**Effective** uid". That is the POSIX
+  term. Flagging it is flagging the domain vocabulary.
+- **`some` (3, of 5)** -- "Variables only **some** runs need" and similar, where
+  the set genuinely varies at runtime.
+
+Dropping `about`, `any` and `effective` from the token list would take this rule
+from 11% to roughly 60% on this codebase. That means editing the catalogue's own
+enumeration, which the vendoring rules forbid doing silently -- so it is a
+decision to make in `.vale.ini` or in a fork of the rule, recorded, not a
+regex tweak.
+
+---
+
+## `Incose.qr0036_quantification_measurable` -- 0 of 7
+
+All seven are the noun **prompt**, in the Claude Code sense: `--system-prompt`,
+`--append-system-prompt`, "the prompt goes last on the command line". The
+catalogue means *prompt* the adjective, as in "responds promptly".
+
+This rule scored **1.00 precision** against the catalogue's own labelled
+exemplars and is **0 for 7** on real code. It is the clearest evidence that the
+exemplar gate does not predict behaviour in this register. `prompt` should be
+dropped from the token list or added to `exceptions`.
+
+---
+
+## `Incose.qr0034_quantifiers_universals` -- 0 of 40
+
+Zero. Not one alert of forty pointed at anything. The matches fall into three
+groups and none is what the rule is for:
+
+- **Literal strings from squid and from this program's own output**:
+  `http_access deny all`, `permit-all`, `catch-all`, `ALL REQUESTS PERMITTED`.
+  Rewriting these to "each" would make the comments factually wrong about the
+  config they describe.
+- **The idiom `at all`**: "no access lines **at all**", "without binding **at
+  all**", "never used the proxy **at all**". Nine occurrences.
+- **`Both` naming exactly two things**: "**Both** are needed, and neither
+  substitutes for the other", "**Both** sidecars go up in one call". `each` is
+  no clearer and often worse.
+
+The rule presupposes a set whose members are enumerable and whose quantification
+is ambiguous. Code comments mostly name two things, or quote a literal.
+
+---
+
+## `Incose.qr0020_singularity_avoidcombinators` -- 0 of 295
+
+295 alerts, dominated by `and` (184) and `/` (54).
+
+The `/` matches are file paths and URLs -- `:ro` / `:rw`, `stdio:/dev/stdout`,
+`url.*.insteadOf`. That is the qr0018 inversion showing up inside qr0020, which
+the triage predicted and the numbers confirm.
+
+The `and` matches are ordinary conjunction: "Layer order matters **and** is
+fixed", "naming that key **and** no other". The rule's real target -- a comment
+that has fused two separate thoughts -- may well exist in this codebase, but
+flagging every `and` does not locate it. A rule that fires on 184 instances of
+the commonest word in English is not a detector.
+
+---
+
+## `Incose.qr0026_completeness_avoidpronouns` -- 0 of 390
+
+The largest and least useful. Breakdown by token: `that` 152, `it` 150, `this`
+66, `them` 14, `they` 8.
+
+The `that` matches are mostly not pronouns at all in the rule's sense -- they are
+relative pronouns and complementisers: "the podman calls **that** read it", "a
+log **that** outlives the session". The rule is aimed at a demonstrative with no
+antecedent, and cannot distinguish that from a relative clause.
+
+The `it` and `this` matches nearly all have a resolvable local antecedent inside
+the same comment block, which is the inversion the triage flagged: a requirement
+is a standalone atom, a comment block is not.
+
+**One honest wrinkle:** this count went *up* by one during the rewrite. Fixing
+qr0005's "some minutes later" produced "when **it** reaches for the sidecar",
+which qr0026 now flags. Two rules in the same style package pulling in opposite
+directions on the same sentence.
+
+---
+
+## Does the approach have legs
+
+**The vocabulary tier does. The rules-from-requirements tier mostly does not.**
+
+- `Vocab.LLMRegister` produced 21 of the 24 edits at a 95% hit rate. It is a
+  hand-maintained list of register tells, and it works because someone who knows
+  the codebase chose the words.
+- Of 751 alerts from the seven INCOSE-derived rules, **3 were worth acting on**.
+  Two of those three came from the two smallest rules.
+- The rules that survived the eval gate at 1.00 precision are not the rules that
+  produced value here. qr0036 passed the gate and scored 0 for 7. qr0007 fired
+  once and was right. Sample sizes of 1 and 2 exemplars per rule cannot tell
+  these apart, so the gate is not measuring what it needs to.
+
+Three things that would change the answer:
+
+1. **Score the rules on this codebase, not on the catalogue.** 60-100 hand-labelled
+   comment alerts from `src/` would be worth more than all 91 requirement
+   exemplars. The harness in `.vale/eval/run.sh` already does the scoring; only
+   the corpus needs replacing.
+2. **Treat the catalogue's token lists as a starting point to prune, not a
+   specification.** `about`, `any`, `and`, `/`, `prompt`, `all` and the pronouns
+   are noise in this register. Pruning them is the difference between 3% and
+   something usable -- but it is a decision to record, since it means departing
+   from the vendored source.
+3. **Grow `LLMRegister` from what the rewrites taught.** The polysemy and
+   lemmatisation fixes above are concrete, and every future rewrite session
+   produces more of the same.
+
+## What this exercise cost, honestly
+
+Two of the 24 rewrites damaged meaning and were caught in review, not by the
+tooling: dropping "the client" turned a claim about what the client pins into a
+claim about what sshd pins, and a reflow orphaned "the absence" from its verb.
+Both come from the same hazard -- **a comment that wraps across lines does not
+survive a single-line substitution**. Any future automation of this must
+operate on whole comment blocks, not on matched lines.
+
+`cargo test` passes 103 tests and `cargo fmt --check` is clean.
