@@ -86,7 +86,7 @@ pub struct Args {
     /// `--github=push` also lets it push.
     ///
     /// The key is mounted into the sidecar and never into the workspace, so nothing the
-    /// agent runs can read it. The sidecar decides which git operations it will carry,
+    /// agent runs can read it. The sidecar decides which git operations it will forward,
     /// which is why push is a word here rather than something the workspace can choose.
     ///
     /// Conflicts with --no-gateway, which drops the compose layer declaring the internal

@@ -6,4 +6,3 @@
 # Counts, not line numbers: Vale 3.9.1 reports drifting line numbers
 # inside a run of /// comments, so a line-keyed baseline would go stale
 # on any edit that shifted a doc comment.
-src/gitgateway.rs	Vocab.LLMRegister	1

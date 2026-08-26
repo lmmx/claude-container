@@ -44,10 +44,12 @@ was made from the run over real `src/` instead. See REPORT.md.
 
 ## Rules with no exemplars to score against
 
-`Vocab.LLMRegister` and `Vocab.Narration` are not derived from the
-catalogue and have no labelled data here. Their corpus-wide hit counts:
+The `Vocab` rules are not derived from the catalogue and have no labelled
+data here. Their corpus-wide hit counts, enumerated from the style directory
+so a rule added later is not silently left out of this report:
 
-- `Vocab.LLMRegister`: 1 fixtures
+- `Vocab.Constructions`: 0 fixtures
+- `Vocab.LLMRegister`: 0 fixtures
 - `Vocab.Narration`: 0 fixtures
 
 ## skipped:n/a

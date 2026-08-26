@@ -1,7 +1,7 @@
 //! The compose stack, baked into the binary.
 //!
 //! The shell version found its compose files next to itself via `$0`. Since the compiled binary
-//! has no siblings (it lives in `~/.cargo/bin` or `/usr/local/bin`) the files it
+//! has no siblings (it is installed to `~/.cargo/bin` or `/usr/local/bin`) the files it
 //! needs ship here and are written out to a cache directory at run time.
 //!
 //! The file `squid.conf` is the allowlist, and the user is expected to edit

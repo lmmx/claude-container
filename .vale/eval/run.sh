@@ -227,10 +227,12 @@ CHECKS="$here/checks.txt" PAIRS="$out/skippairs.tsv" awk -F'\t' '
   echo
   echo "## Rules with no exemplars to score against"
   echo
-  echo "\`Vocab.LLMRegister\` and \`Vocab.Narration\` are not derived from the"
-  echo "catalogue and have no labelled data here. Their corpus-wide hit counts:"
+  echo "The \`Vocab\` rules are not derived from the catalogue and have no labelled"
+  echo "data here. Their corpus-wide hit counts, enumerated from the style directory"
+  echo "so a rule added later is not silently left out of this report:"
   echo
-  for v in Vocab.LLMRegister Vocab.Narration; do
+  for f in "$root"/.vale/styles/Vocab/*.yml; do
+    v="Vocab.$(basename "$f" .yml)"
     echo "- \`$v\`: $(grep -c "	$v\$" "$out/fired.tsv" || true) fixtures"
   done
   echo

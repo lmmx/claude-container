@@ -225,9 +225,8 @@ Three things that would change the answer:
    are noise in this register. Pruning them is the difference between 3% and
    something usable -- but it is a decision to record, since it means departing
    from the vendored source.
-3. **Grow `LLMRegister` from what the rewrites taught.** The polysemy and
-   lemmatisation fixes above are concrete, and every future rewrite session
-   produces more of the same.
+3. **Grow `LLMRegister` from what the rewrites taught.** Done -- see the next
+   section. The polysemy and lemmatisation fixes were the first two entries.
 
 ## What this exercise cost, honestly
 
@@ -237,5 +236,121 @@ claim about what sshd pins, and a reflow orphaned "the absence" from its verb.
 Both come from the same hazard -- **a comment that wraps across lines does not
 survive a single-line substitution**. Any future automation of this must
 operate on whole comment blocks, not on matched lines.
+
+`cargo test` passes 103 tests and `cargo fmt --check` is clean.
+
+---
+
+# Follow-up: expanding the vocabulary
+
+The two defects this rundown identified were fixed, and the swap list grew from
+10 entries to 63, plus a new `Vocab/Constructions.yml` for the tells that are
+sentence shapes rather than words.
+
+## Where the terms came from
+
+Three published sources, filtered to what can appear in a Rust comment or in
+this repo's docs. Roughly four fifths of each list is essay or marketing
+register ("what I'd leave you with", "in my chest", "dispatches from") and was
+left out.
+
+| source | what it gave |
+| ------ | ------------ |
+| [claudisms.ai](https://claudisms.ai/) | the largest list, and the one that names the original seeds: `load-bearing` under "engineering metaphor", `carry` and `hold` under "pseudo-weighty motion/placement verb", `leverage` under "corporate filler" |
+| [CWOnline/AIWords](https://github.com/CWOnline/AIWords) | the `formal-terms` file -- `commence`, `subsequently`, `initiate`, `optimal`, `numerous`, `meticulously` |
+| [explainx.ai on Opus 5](https://explainx.ai/blog/claude-opus-5-load-bearing-claudisms-writing-tells-2026) | the antithesis construction, `worth stating plainly`, `full stop`, `carry the argument` |
+
+Two things worth recording about the search:
+
+- **`ai-that-works/deslop` has no word list.** The tool is two BAML prompts that
+  ask Claude to identify slop patterns and rewrite them. It is the `judgement`
+  tier, not the `vale` tier, and it gave nothing to lift.
+- **Anthropic's Opus 5 prompting guide names behaviours, not words** --
+  verbosity, narration, over-verification, "filler sections, redundant
+  summaries, boilerplate". Also unliftable, but it does confirm that padding is
+  a documented tendency rather than a folk belief.
+
+## The two defects, fixed and measured
+
+**Lemmatisation.** `carries` was a key; `carry` and `carried` were not. Adding
+them found **8 alerts in code the previous pass could not see**, including the
+`src/host.rs:150` case this rundown named as untouched. All eight were rewritten.
+
+Inflections get their own line rather than a `carr(?:y|ies|ied)` group, because
+the replacement is a fixed string and one group would render "Use 'contain'
+instead of 'carries'".
+
+**Polysemy.** Two entries now use a negative lookahead, and only two:
+
+```yaml
+'holds(?! against| when| true| for\b)': stores
+'just an?\b': only a
+```
+
+Measured against `docs/`: 13 `holds` alerts, 12 of them the storage sense. The
+two `holds for` instances the old key would have flagged are correctly skipped.
+The `just` narrowing eliminated the single false positive that was the entire
+committed baseline -- "the boundary it **just** widened" no longer fires, and
+`.vale/baseline.tsv` is now empty.
+
+## One false positive found and fixed before shipping
+
+Bare `underscore` fired on `docs/journal/2026-08-24-probe-hardening.md`:
+"**underscore** substitution is this project's naming convention". That is the
+`_` character. The key now requires the verb's object:
+
+```yaml
+'underscores? (?=the |how |why |that )': show
+```
+
+"This **underscores the** need for a per-run key" fires; "the **underscore**
+substitution" does not.
+
+## Four terms deliberately not added
+
+Each is a documented tell that collides with a noun this codebase uses in
+earnest. They are listed in the rule file so the decision is visible rather than
+looking like an oversight.
+
+| term | collision |
+| ---- | --------- |
+| `harness` | the test harness, 11 occurrences |
+| `key` | SSH keys, 63 occurrences in `docs/` alone |
+| `surface` | the noun; only the verb is the tell |
+| `real` | claudisms.ai bans "a real X"; too broad to narrow honestly |
+
+One entry ships with a known collision and says so: `turns on`. "The whole thing
+turns on trust" is the tell, "the feature turns on" is literal, and there are
+zero occurrences here to measure against.
+
+## `Vocab/Constructions.yml`
+
+Fifteen patterns that have no swap word, because the fix is to delete the frame:
+
+- **Negative parallelism and antithesis** -- "it's not just X, it's Y", "not only
+  X but Y", "isn't about X, it's". The most-cited Claude tell.
+- **Throat-clearing** -- "it's worth noting", "the point is", "at its core", "at
+  the end of the day", "when it comes to", "here's where it gets".
+- **Overclaim** -- "cannot be overstated", "full stop.", "the whole point", "the
+  only thing that matters".
+
+Level is `warning`, not `error`, so it does not block the hook. Raising it is a
+one-line change if you want it to.
+
+## What fires now
+
+| corpus | before | after |
+| ------ | -----: | ----: |
+| Rust comments (`src`, `tests`, `examples`) | 1 | **0** |
+| `README.md` + `docs/` | not previously run | 78 |
+| this session's own reports | not previously run | 12 |
+
+The code is clean and `.vale/baseline.tsv` is empty. The 78 in `docs/` are
+mostly `carries` (35) and `carry` (15) -- the same verb, at a density the code
+never had. Rewriting prose was not in scope here.
+
+The 53 terms that fire zero times are not dead weight: they cost nothing to
+keep and they catch drift in comments not yet written, which is the case the
+hook exists for.
 
 `cargo test` passes 103 tests and `cargo fmt --check` is clean.

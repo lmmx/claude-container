@@ -66,7 +66,7 @@ fn main() -> ExitCode {
     let mounts = mounts::collect(&args.extra, &args.ro).unwrap_or_else(|e| fail(e));
     let selinux = host::selinux_opt();
     // `--github` is one intent -- "this session works with GitHub" -- that three separate
-    // mechanisms serve: an identity to commit with, destinations squid will carry, and a
+    // mechanisms serve: an identity to commit with, destinations squid will permit, and a
     // sidecar holding the credential. Expanded here rather than asked for three times.
     let git = args.git || args.github.is_some();
     let allow = claude_container::allow::with_github_implied(&args.allow, args.github.is_some());
@@ -201,7 +201,7 @@ fn main() -> ExitCode {
         println!("MODE: HEADLESS");
     }
 
-    // How the run ended is carried rather than reduced to an exit status here: the
+    // How the run ended is preserved rather than reduced to an exit status here: the
     // probe's report is qualified by it, because a command that failed on its own
     // produced no proxy traffic for a reason the proxy cannot report.
     let (end, elapsed) = if args.probe {
