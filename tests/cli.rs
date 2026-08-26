@@ -477,7 +477,7 @@ fn a_gitconfig_carrying_only_an_identity_raises_nothing() {
 
 #[test]
 fn a_gitconfig_that_includes_another_file_is_called_out_as_partial() {
-    // The mount carries one file, and git resolves the include against a path that is
+    // The mount contains one file, and git resolves the include against a path that is
     // not mounted, so the identity the container commits with may not be there.
     let include = "[include]\n\tpath = ~/.gitconfig-shared\n";
     let w = claude_container::host::gitconfig_credential_warnings(include);
@@ -542,7 +542,7 @@ fn probing_without_a_gateway_is_refused() {
 
 #[test]
 fn probing_with_a_selected_group_is_refused() {
-    // A probe mounts the permissive configuration, which carries no include line, so the
+    // A probe mounts the permissive configuration, which contains no include line, so the
     // group could not take effect and naming it would state something untrue.
     let e = parse_err(&["--probe", "--allow", "github", "/ws"]);
     assert!(e.contains("allow") || e.contains("probe"), "{e}");

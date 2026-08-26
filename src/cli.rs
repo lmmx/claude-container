@@ -81,7 +81,7 @@ pub struct Args {
 
     /// This session works with GitHub: identity, network and credential, in one flag
     ///
-    /// Implies --git and --allow github, and starts the git sidecar that holds your SSH
+    /// Implies --git and --allow github, and starts the git sidecar that stores your SSH
     /// key. Bare, the session can clone and fetch, including private repositories.
     /// `--github=push` also lets it push.
     ///
@@ -119,7 +119,7 @@ pub struct Args {
 
     /// Restrict the sidecar to a repository, as owner/name. Repeatable
     ///
-    /// Without one, the gateway carries any repository the key reaches, which is the
+    /// Without one, the gateway serves any repository the key reaches, which is the
     /// weaker default and is reported as such at startup.
     #[usage(
         long,
@@ -135,7 +135,7 @@ pub struct Args {
     /// the proxy log. Distinguishes a denied host from one that was allowed and still
     /// failed, from a client that never used the proxy at all.
     ///
-    /// Conflicts with --allow: the permissive configuration a probe mounts carries no
+    /// Conflicts with --allow: the permissive configuration a probe mounts contains no
     /// include line, so a group selected alongside it takes no effect and reporting it
     /// as active would describe a file that is not the file mounted.
     #[usage(
@@ -233,7 +233,7 @@ pub struct Args {
 
     /// text | json | stream-json. Needs -p
     ///
-    /// json carries cost, duration, turn count and the session id.
+    /// json reports cost, duration, turn count and the session id.
     #[usage(
         long,
         value_name = "FORMAT",

@@ -144,9 +144,9 @@ pub fn expand_tilde(p: &Path) -> PathBuf {
     }
 }
 
-/// Content in a gitconfig that the mount does not carry, or carries too much of.
+/// Content in a gitconfig that the mount fails to bring in, or brings in too much of.
 ///
-/// Mounting a gitconfig read-only is normally just an identity. It is not always: a
+/// Mounting a gitconfig read-only is normally only an identity. It is not always: a
 /// `url.*.insteadOf` rewrite can carry a token inline, and a credential helper names
 /// where more of them live. Neither is a reason to refuse the mount -- it is the user's
 /// file and their call -- but it is a reason to say so out loud.

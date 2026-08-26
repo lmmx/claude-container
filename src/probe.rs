@@ -90,7 +90,7 @@ pub enum Verdict {
     GatewayDown(String),
     /// Nothing reached the proxy.
     NoTraffic,
-    /// Traffic reached the proxy and some of it was refused.
+    /// Traffic reached the proxy and at least one request was refused.
     Denied(Vec<HostTally>),
     /// Everything the client asked for was permitted.
     AllAllowed(Vec<HostTally>),
@@ -461,7 +461,7 @@ mod tests {
         assert!(r.contains("GATEWAY DID NOT START"), "{r}");
         assert!(r.contains("log came back empty"), "{r}");
         assert!(r.contains("squid -k parse"), "{r}");
-        // The claim only holds when there is something above to read.
+        // The claim is only true when there is something above to read.
         assert!(!r.contains("Squid names the cause above"), "{r}");
     }
 

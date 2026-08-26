@@ -187,7 +187,7 @@ fn authorized_keys(pubkey: &str) -> String {
 ///
 /// The bracketed `[host]:port` spelling is not decoration: ssh writes and reads an entry that
 /// way whenever the port is not 22, and an entry spelled `git-gateway ssh-ed25519 ...` is
-/// simply never consulted on port 2222. The failure is a host key warning naming a key that
+/// never consulted on port 2222. The failure is a host key warning naming a key that
 /// is sitting right there in the file, which is why a test pins the spelling.
 fn known_hosts_line(host_pub: &str) -> String {
     format!("[{SERVICE}]:{PORT} {host_pub}\n")
@@ -445,8 +445,9 @@ mod tests {
             .map(str::trim)
             .filter(|l| l.starts_with("HostKey "))
             .collect();
-        // Exactly one: sshd offers every key it holds unless told otherwise, and the client
-        // pins one. A second HostKey line is a host key warning waiting to happen.
+        // Exactly one: sshd offers every key it is configured with unless told otherwise,
+        // and the client pins one. A second HostKey line is a host key warning waiting to
+        // happen.
         let expected = format!("HostKey {HOST_KEY}");
         assert_eq!(keys, vec![expected.as_str()], "{conf}");
     }
@@ -457,7 +458,7 @@ mod tests {
         // The port lives in two files that nothing at run time reconciles: the sidecar's
         // sshd_config, which this program mounts without reading, and the client config it
         // generates. A sidecar listening elsewhere is a refused connection, and a sidecar
-        // told to bind below 1024 exits without binding at all, since it holds no
+        // told to bind below 1024 exits without binding at all, since it has no
         // CAP_NET_BIND_SERVICE.
         let conf = fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sshd_gitgateway.conf"),
