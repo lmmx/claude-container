@@ -186,6 +186,14 @@ fn main() -> ExitCode {
     if !services.is_empty() {
         start_gateways(&env, &plan.files, args.build, &services);
         for s in &services {
+            // A dead proxy under --probe is not this function's to report: probe::report
+            // reads the same liveness and log below and describes it as GATEWAY DID NOT
+            // START, distinguishing an empty log from a FATAL one. Exiting here first would
+            // discard that distinction for the one mode that exists to make it -- git-gateway
+            // has no such report, so it keeps failing loudly through this path in every mode.
+            if *s == "proxy" && args.probe {
+                continue;
+            }
             require_serving(&env, s, args.build);
         }
     }
