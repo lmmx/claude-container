@@ -1,0 +1,36 @@
+# INCOSE GtWR qr0005_precision_quantify -- v2 section 4.1.5.
+#
+# The 25 tokens below are lifted verbatim from the catalogue's own description,
+# which enumerates them in prose. Nothing is added and nothing is dropped; see
+# .vale/TRIAGE.md for the register adaptation and for why 'about' and 'common'
+# are kept despite being ordinary comment prose.
+extends: existence
+message: "'%s' is vague quantification: a comment that states a quantity, a bound, or a sufficiency claim must state it in terms a reader can check against the code."
+level: warning
+ignorecase: true
+tokens:
+  - some
+  - any
+  - several
+  - many
+  - a lot of
+  - a few
+  - approximately
+  - almost always
+  - very nearly
+  - nearly
+  - about
+  - close to
+  - almost
+  - approximate
+  - significant
+  - flexible
+  - expandable
+  - typical
+  - sufficient
+  - adequate
+  - appropriate
+  - efficient
+  - effective
+  - proficient
+  - reasonable

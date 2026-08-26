@@ -1,0 +1,12 @@
+# INCOSE GtWR qr0017_nonambiguity_avoidandor -- v2 section 4.3.5.
+#
+# The cleanest transfer in the catalogue: "and/or" is ambiguous in any register.
+# nonword is required because the oblique breaks the default \b word boundary
+# in the middle of the token.
+extends: existence
+message: "'%s' is ambiguous: say which of inclusive-or, exclusive-or, or both is meant, or write the two cases separately."
+level: warning
+ignorecase: true
+nonword: true
+raw:
+  - '\band/or\b'

@@ -1,0 +1,12 @@
+# INCOSE GtWR qr0028_realism_avoidabsolutes -- v2 section 4.6.1.
+#
+# Deliberately thin. '100%' is the only absolute the catalogue names -- the
+# description cites "100% reliability" and the nonconforming exemplar is "100%
+# availability". Extending this to always/never/all would be adding tokens the
+# catalogue did not name, so it is not done.
+extends: existence
+message: "'%s' is an unachievable absolute: a reader cannot check an absolute claim against the code, and the code almost certainly does not deliver one."
+level: warning
+nonword: true
+raw:
+  - '\b100\s?%'

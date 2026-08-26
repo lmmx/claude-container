@@ -1,0 +1,23 @@
+# INCOSE GtWR qr0036_quantification_measurable -- v2 section 4.12.1.
+#
+# All thirteen terms the catalogue names, including 'maximum' and 'minimum',
+# which are precise and ordinary in code ("the maximum retry count"). Kept
+# faithful and measured rather than pruned on assumption.
+extends: existence
+message: "'%s' signals unmeasured quantification: it asserts a performance property with no number behind it, so no reader can check the claim."
+level: warning
+ignorecase: true
+tokens:
+  - prompt
+  - fast
+  - routine
+  - maximum
+  - minimum
+  - optimum
+  - nominal
+  - easy to use
+  - close quickly
+  - high speed
+  - medium-sized
+  - best practices
+  - user-friendly

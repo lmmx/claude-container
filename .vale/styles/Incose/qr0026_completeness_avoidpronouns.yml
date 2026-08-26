@@ -1,0 +1,20 @@
+# INCOSE GtWR qr0026_completeness_avoidpronouns -- v2 section 4.5.1.
+#
+# PARTIAL INVERSION, recorded in .vale/TRIAGE.md. A requirement is a standalone
+# atom, so a pronoun in one is a dangling cross-reference; a contiguous comment
+# block does supply local antecedents, so most pronouns in it are resolvable and
+# fine. The seven pronouns the catalogue names are implemented verbatim so the
+# eval can measure the rule against labelled exemplars rather than settle it by
+# assertion. Expected to be disabled in .vale.ini.
+extends: existence
+message: "'%s' is a pronoun: name the thing, because a pronoun whose antecedent is the code rather than the comment cannot be resolved by reading the comment."
+level: warning
+ignorecase: true
+tokens:
+  - it
+  - this
+  - that
+  - he
+  - she
+  - they
+  - them

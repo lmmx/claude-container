@@ -1,0 +1,26 @@
+# LLM register tells. One flat, alphabetised swap list -- nothing clever.
+#
+# This is the file to hand-edit. Add a pair, keep the list alphabetised by the
+# observed term, and give a replacement that reads naturally in the message
+# ("Use 'X' instead of 'Y'."). Where a term has no single clean replacement,
+# still name the most likely one: a meta-instruction in the replacement slot
+# renders as a broken sentence, because '%s' interpolates the swap pair.
+#
+# 'just' and 'simply' are the awkward pair: the right fix is nearly always to
+# delete the word, but the swap slot has to hold a word, so it holds the most
+# likely replacement instead of an instruction to delete.
+extends: substitution
+message: "Use '%s' instead of '%s'."
+level: error
+ignorecase: true
+swap:
+  carries: contains
+  holds: stores
+  is responsible for: does
+  just: only
+  leverages: uses
+  load-bearing: critical
+  orchestrates: runs
+  simply: only
+  under the hood: internally
+  utilizes: uses

@@ -1,0 +1,11 @@
+# INCOSE GtWR qr0037_quantification_temporalindefinite -- v2 section 4.12.2.
+#
+# The two terms the catalogue names. Note that "eventually consistent" is a term
+# of art and will be a false positive wherever it appears.
+extends: existence
+message: "'%s' signals indefinite timing: give the bound the code actually provides, because a reader cannot check 'later' against anything."
+level: warning
+ignorecase: true
+tokens:
+  - eventually
+  - at last

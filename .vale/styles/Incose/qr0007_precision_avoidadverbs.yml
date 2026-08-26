@@ -1,0 +1,15 @@
+# INCOSE GtWR qr0007_precision_avoidadverbs -- v2 section 4.1.7.
+#
+# Only the four adverbs the catalogue names. Its further clause -- "words that
+# end in -ly should be avoided" -- is deliberately not implemented: a -ly
+# pattern flags only, early, apply, reply, family and likely, and no honest
+# tuning gets it to 0.95 precision. Recorded as deferred in .vale/TRIAGE.md.
+extends: existence
+message: "'%s' is a vague adverb: it qualifies the described behaviour without saying by how much, so a reader cannot check the comment against the code."
+level: warning
+ignorecase: true
+tokens:
+  - usually
+  - approximately
+  - sufficiently
+  - typically

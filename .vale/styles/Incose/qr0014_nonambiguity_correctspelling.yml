@@ -1,0 +1,12 @@
+# INCOSE GtWR qr0014_nonambiguity_correctspelling -- v2 section 4.3.2.
+#
+# Only the spelling half of the rule. Its acronym-casing and hyphenation halves
+# need a whole document to judge consistency, and a single edited file is not
+# one; they are triaged md_only.
+#
+# Domain nouns are exempted through the Project vocabulary
+# (styles/config/vocabularies/Project/accept.txt), which Vale adds to the
+# exception list of every rule in BasedOnStyles.
+extends: spelling
+message: "'%s' is not in the dictionary or the project vocabulary: a misspelling can change the meaning a comment carries, and a spell checker will not catch a real word used wrongly."
+level: warning

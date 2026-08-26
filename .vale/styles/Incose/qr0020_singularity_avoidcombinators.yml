@@ -1,0 +1,17 @@
+# INCOSE GtWR qr0020_singularity_avoidcombinators -- v2 section 4.4.2.
+#
+# All fourteen combinators the catalogue names, including 'and', 'or' and '/',
+# which ordinary comment prose uses constantly and which every path and URL
+# contains. The list is faithful so it can be pruned by hand; the rule is
+# expected to be disabled in .vale.ini on precision grounds. See EVAL.md.
+#
+# The oblique is a raw alternative because \b/\b never matches.
+extends: existence
+message: "'%s' is a combinator: it joins two thoughts into one comment sentence, where two sentences would each be checkable on its own."
+level: warning
+ignorecase: true
+nonword: true
+raw:
+  - '\b(?:and|or|then|unless|but|as well as|but also|however|whether|meanwhile'
+  - '|whereas|on the other hand|otherwise)\b'
+  - '|/'
