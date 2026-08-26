@@ -6,3 +6,7 @@ test-dir*/
 # Written per run when CLAUDE_CONTAINER_DIR points at this checkout's assets/, which is
 # what the README suggests for working on the stack. Generated, never edited.
 /assets/allow.conf
+
+# Vale eval scratch (fixtures are generated, not committed)
+.vale/eval/fixtures/
+.vale/eval/out/
