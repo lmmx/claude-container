@@ -391,7 +391,11 @@ mod tests {
 
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&s.authorized), 0o644, "sshd reads this as gitgw");
-        assert_eq!(mode(&s.client_key), 0o600, "ssh refuses a readable private key");
+        assert_eq!(
+            mode(&s.client_key),
+            0o600,
+            "ssh refuses a readable private key"
+        );
         assert_eq!(mode(&s.ssh_config), 0o600);
         // The host key is read by sshd as root in a container without keep-id, where this
         // mount arrives root-owned; sshd also refuses a host key others can read.
@@ -407,7 +411,10 @@ mod tests {
     fn the_workspace_checks_the_sidecar_rather_than_trusting_it() {
         let c = ssh_client_config();
         assert!(c.contains("StrictHostKeyChecking yes"), "{c}");
-        assert!(c.contains(&format!("UserKnownHostsFile {KNOWN_HOSTS}")), "{c}");
+        assert!(
+            c.contains(&format!("UserKnownHostsFile {KNOWN_HOSTS}")),
+            "{c}"
+        );
         // The pair that turns the check off, in either spelling. Their absence is the point
         // of this test, not a detail of it.
         assert!(!c.contains("StrictHostKeyChecking no"), "{c}");
@@ -419,7 +426,10 @@ mod tests {
         let line = known_hosts_line("ssh-ed25519 AAAAC3Nz host@example");
         // Bracketed host and explicit port, because the port is not 22. An unbracketed entry
         // parses, sits in the file, and is never consulted.
-        assert_eq!(line, "[git-gateway]:2222 ssh-ed25519 AAAAC3Nz host@example\n");
+        assert_eq!(
+            line,
+            "[git-gateway]:2222 ssh-ed25519 AAAAC3Nz host@example\n"
+        );
         assert!(line.starts_with(&format!("[{SERVICE}]:{PORT} ")), "{line}");
         assert_eq!(line.lines().count(), 1);
     }
