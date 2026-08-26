@@ -1,7 +1,7 @@
 # 2026-08-26: INCOSE comment lint
 
 ## Current State
-- `.vale/incose_gtwr.yaml` holds the INCOSE GtWR catalogue as fetched, sha256 `2a0e45d7c4731cb6b5defe98a96944a6d27aedf357620c603b71c35e541f409a`, 44 rules, under a header naming the source URL and fetch date.
+- `.vale/incose_gtwr.yaml` stores the INCOSE GtWR catalogue as fetched, sha256 `2a0e45d7c4731cb6b5defe98a96944a6d27aedf357620c603b71c35e541f409a`, 44 rules, under a header naming the source URL and fetch date.
 - `.vale/TRIAGE.md` assigns each of the 44 rule ids to one of `vale` (14), `judgement` (9), `md_only` (6), `n/a` (15), and records the code-comment adaptation for each rule kept.
 - `.vale/styles/Incose/` implements 15 rules, one file per catalogue id; `.vale/styles/Vocab/` implements `LLMRegister` (substitution) and `Narration` (existence).
 - `.vale.ini` enables `Incose` and `Vocab` for `*.rs` and `*.md`, and disables qr0005, qr0007, qr0011, qr0020, qr0026 and qr0034 for both — each scored below 0.95 precision in `.vale/eval/EVAL.md`.
@@ -15,7 +15,7 @@
 - `Vocab.LLMRegister` supplied a replacement word that survived review in 11 of the 21 comments it flagged; the other 10 took a different word (`.vale/RUNDOWN.md`).
 - qr0036 scored 1.00 precision against the catalogue exemplars and flagged 7 occurrences of the noun "prompt" in `src/` and `tests/`, none of which was the adjective the rule names.
 - qr0020, qr0026 and qr0034 produced 725 alerts across `src/`, `tests/` and `examples/` and no comment change.
-- `.vale/baseline.tsv` holds one entry: `src/gitgateway.rs`, `Vocab.LLMRegister`, count 1 — "the boundary it just widened", where `just` is temporal rather than filler.
+- `.vale/baseline.tsv` lists one entry: `src/gitgateway.rs`, `Vocab.LLMRegister`, count 1 — "the boundary it just widened", where `just` is temporal rather than filler.
 - `cargo test` passes 103 tests and `cargo fmt --check` reports no changes after the comment rewrites.
 
 ## Missing
