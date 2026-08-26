@@ -19,9 +19,15 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 2048
+    # CLAUDE_HOST_JSON and CLAUDE_HOST_DIR are always set by the runner (host.rs
+    # HostConfig::resolve() falls back to $HOME-relative paths itself), so no default is
+    # declared here. podman-compose 1.0.6's interpolator does not support a `${HOME}`
+    # reference nested inside another `${VAR:-default}`: it stops at the first `}`,
+    # substitutes CLAUDE_HOST_JSON, and leaves the rest of the default text (`/.claude-
+    # container.json}`) as a literal suffix on the mount source.
     volumes:
-      - ${CLAUDE_HOST_JSON:-${HOME}/.claude-container.json}:/home/node/.claude.json
-      - ${CLAUDE_HOST_DIR:-${HOME}/.claude-container}:/home/node/.claude
+      - ${CLAUDE_HOST_JSON}:/home/node/.claude.json
+      - ${CLAUDE_HOST_DIR}:/home/node/.claude
       - ${CONTEXT}:/workspace
       - ${CLAUDE_CONTAINER_DIR}/verify-egress.sh:/usr/local/bin/verify-egress:ro
     working_dir: /workspace
