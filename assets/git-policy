@@ -45,12 +45,14 @@ policy() {
     fi
     # Spelled out rather than looked up through `eval`, which this file does not use.
     case "$1" in
+        GIT_GATEWAY_POLICY_OK) printf '%s' "${GIT_GATEWAY_POLICY_OK:-}" ;;
         GIT_GATEWAY_PUSH) printf '%s' "${GIT_GATEWAY_PUSH:-}" ;;
         GIT_GATEWAY_REPOS) printf '%s' "${GIT_GATEWAY_REPOS:-}" ;;
         GIT_GATEWAY_UPSTREAM) printf '%s' "${GIT_GATEWAY_UPSTREAM:-}" ;;
     esac
 }
 
+POLICY_OK=$(policy GIT_GATEWAY_POLICY_OK)
 PUSH=$(policy GIT_GATEWAY_PUSH)
 REPOS=$(policy GIT_GATEWAY_REPOS)
 UPSTREAM=$(policy GIT_GATEWAY_UPSTREAM)
@@ -108,6 +110,17 @@ norm=${repo#/}
 norm=${norm%.git}
 
 # ---- policy ----
+
+# Nothing is carried for a run whose policy did not reach this program.
+#
+# Every other field defaults to something on its own, and those defaults do not agree about
+# what an absence means: an unset push flag denies, while an unset repository list means "no
+# allowlist was configured" and permits every repository the key can reach. One missing file
+# would therefore fail closed in one direction and open in the other. This is the field whose
+# absence is unambiguous, and it is checked before any of them.
+if [ "$POLICY_OK" != "1" ]; then
+    deny "no-policy" "refused: this run's policy did not reach the gateway"
+fi
 
 if [ "$access" = write ] && [ "${PUSH:-0}" != "1" ]; then
     deny "push-disabled ${norm}" "push refused: this run started without --github=push"

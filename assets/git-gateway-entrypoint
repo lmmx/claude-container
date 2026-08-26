@@ -26,6 +26,11 @@ line() {
 }
 
 {
+    # Written first and checked by the gate before anything else: it is the difference
+    # between "this run declared no repository allowlist" and "this run's policy never
+    # arrived". Those are the same empty string in every other field, and they mean opposite
+    # things -- the first permits every repository, the second must permit none.
+    line GIT_GATEWAY_POLICY_OK 1
     line GIT_GATEWAY_PUSH "${GIT_GATEWAY_PUSH:-0}"
     line GIT_GATEWAY_REPOS "${GIT_GATEWAY_REPOS:-}"
     line GIT_GATEWAY_UPSTREAM "${GIT_GATEWAY_UPSTREAM:-git@github.com}"

@@ -36,7 +36,10 @@ fail=0
 run() {
     name=$1 expect=$2 cmd=$3
     shift 3
-    out=$(env "$@" SSH_ORIGINAL_COMMAND="$cmd" "$policy" 2>&1) && rc=0 || rc=$?
+    # POLICY_OK first, so a case naming it later overrides this default: these cases are
+    # about the decision, and a run whose policy arrived is the premise of asking.
+    out=$(env GIT_GATEWAY_POLICY_OK=1 "$@" SSH_ORIGINAL_COMMAND="$cmd" "$policy" 2>&1) \
+        && rc=0 || rc=$?
     if [ "$expect" = allow ]; then
         if [ "$rc" = 0 ] && echo "$out" | grep -q '^SSH_ARGV:'; then
             pass=$((pass + 1))
@@ -131,9 +134,9 @@ PATH=$tmp/bin:$PATH GIT_GATEWAY_POLICY=$tmp/written.env GIT_GATEWAY_SSHD=$tmp/bi
 # run() passes assignments through `env`, which leaves the rest of the environment in place;
 # these two go through `env -i` instead, since the point is that nothing but the file speaks.
 entry_run() {
-    name=$1 expect=$2 cmd=$3
+    name=$1 expect=$2 cmd=$3 pol=${4:-$tmp/written.env}
     out=$(env -i PATH="$tmp/bin:/usr/bin:/bin" \
-        GIT_GATEWAY_POLICY="$tmp/written.env" GIT_GATEWAY_KEY="$tmp/copied-key" \
+        GIT_GATEWAY_POLICY="$pol" GIT_GATEWAY_KEY="$tmp/copied-key" \
         GIT_GATEWAY_KNOWN_HOSTS="$tmp/known_hosts" \
         SSH_ORIGINAL_COMMAND="$cmd" sh "$policy" 2>&1) && rc=0 || rc=$?
     if { [ "$expect" = allow ] && [ "$rc" = 0 ]; } || { [ "$expect" = deny ] && [ "$rc" != 0 ]; }
@@ -149,6 +152,15 @@ entry_run() {
     fail=$((fail + 1)); printf 'FAIL  %s\n' "the entrypoint leaves a readable credential"; }
 entry_run "written policy carries push"   allow "git-receive-pack 'lmmx/repo.git'"
 entry_run "written policy scopes repos"   deny  "git-receive-pack 'lmmx/other.git'"
+
+# The asymmetry this marker exists to remove. With no policy reachable, every other field
+# defaults on its own: the push flag denies, and the repository list reads as "no allowlist
+# configured" and would permit anything. A read of an unnamed repository is the case that
+# would have been carried, so it is the one asserted.
+entry_run "no policy carries nothing"     deny  "git-upload-pack 'lmmx/anything.git'" \
+    /nonexistent
+entry_run "no policy refuses a push too"  deny  "git-receive-pack 'lmmx/repo.git'" \
+    /nonexistent
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

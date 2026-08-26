@@ -79,12 +79,14 @@ detail about what those two permit.
 These are properties of the design, not bugs to be fixed and forgotten. Anything changing the
 components named here should be checked against them.
 
-**Policy absence is not uniformly safe.** The gate reads its policy from a file written at
-container start, because sshd hands a session a fresh environment and compose variables reach
-pid 1 and stop. If that policy is ever unreachable, an unset push flag denies (fails closed)
-but an unset repository list means "no allowlist configured" and permits every repository
-(fails open). The same absence therefore fails in opposite directions depending on the field.
-A new policy field inherits whichever behaviour its default gives it -- choose it deliberately.
+**A policy field's default is not a safe answer to a missing policy.** The gate reads its
+policy from a file written at container start, because sshd hands a session a fresh
+environment and compose variables reach pid 1 and stop. The fields disagree about what an
+absence means: an unset push flag denies, while an unset repository list means "no allowlist
+was configured" and would permit everything. So the gate does not ask any of them first. It
+requires an explicit marker that a policy arrived at all, and carries nothing without it. A
+field added later inherits whichever direction its own default happens to give it, which is
+why that question is settled before any of them are read rather than by each of them.
 
 **There are two ways out, and only one of them is a proxy.** Workspace HTTP goes through squid
 and lands in the egress log. Gateway traffic goes out directly and is accounted for only by

@@ -119,10 +119,14 @@
   operation to cross it
 - `assets/Dockerfile.gitgateway:6-8` pins `openssh-server=9.7_p1-r5` and
   `openssh-client-default=9.7_p1-r5`, which `apk add` resolved against `alpine:3.20`
-- `assets/git-policy-test.sh` runs 29 cases and passes 29 of 29 in the development
-  container: five drive `GIT_GATEWAY_POLICY` with the environment unset, and three run
-  `git-gateway-entrypoint` and then `git-policy` under `env -i`, which is the handoff no
-  other check covers
+- `assets/git-gateway-entrypoint` writes `GIT_GATEWAY_POLICY_OK=1` as the first line of the
+  policy file, and `git-policy` denies `no-policy` before reading any other field when that
+  marker is absent — an unset push flag denies while an unset repository list permits every
+  repository, so one missing file failed closed in one direction and open in the other
+- `assets/git-policy-test.sh` runs 31 cases and passes 31 of 31 in the development
+  container: five drive `GIT_GATEWAY_POLICY` with the environment unset, and five run
+  `git-gateway-entrypoint` and then `git-policy` under `env -i`, two of them against a policy
+  file that does not exist
 - `assets/compose.gitgateway.yml:22-25` adds `KILL` to the sidecar's capabilities, which
   sshd needs to signal a privilege-separation child already running as another uid
 - `podman logs claude-container_git-gateway_1` after a session reports no such container:
