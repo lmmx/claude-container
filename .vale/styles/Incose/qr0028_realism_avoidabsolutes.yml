@@ -4,9 +4,13 @@
 # description cites "100% reliability" and the nonconforming exemplar is "100%
 # availability". Extending this to always/never/all would be adding tokens the
 # catalogue did not name, so it is not done.
+#
+# The percent sign is written \x25 because a literal '%' in a pattern is eaten
+# before the regex is compiled: '100%' matches nothing, while '100\x25' and
+# '100%%' both match "100%". Confirmed on Vale 3.9.1.
 extends: existence
 message: "'%s' is an unachievable absolute: a reader cannot check an absolute claim against the code, and the code almost certainly does not deliver one."
 level: warning
 nonword: true
 raw:
-  - '\b100\s?%'
+  - '\b100\s?\x25'

@@ -54,6 +54,7 @@
 [Ll]ookups
 [Mm]isdescribe
 [Mm]time
+[Nn]pm
 [Oo]vr
 [Pp]assthrough
 [Pp]id
