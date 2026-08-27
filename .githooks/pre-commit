@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Pre-commit gate: the wooden-swap detector, and vale at error level over
+# staged files against the committed baseline.
+#
+# .claude/hooks/comment-lint.sh is advisory -- exit 2 on a PostToolUse hook
+# does not block anything, the edit already landed. This is the commit that
+# actually gates: a comment/prose file with new error-level alerts above
+# .vale/baseline.tsv, or a comment edit that took an LLMRegister suggestion
+# verbatim and changed nothing else (the "wooden fix" .vale/RUNDOWN.md found
+# in 9 of 24 first-pass edits), stops the commit.
+#
+# One-time setup per clone: git config core.hooksPath .githooks
+set -uo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+command -v vale >/dev/null 2>&1 || { echo "pre-commit: vale not on PATH, skipping vale/wooden-fixes gate" >&2; exit 0; }
+
+fail=0
+
+# 1. Wooden-swap detector over the working tree against HEAD (the same
+#    comparison the script documents as its own usage).
+if ! .vale/wooden-fixes.sh HEAD; then
+  fail=1
+fi
+
+# 2. vale at error level, over staged .rs/.md files only, against the baseline.
+#    Only Vocab.LLMRegister ships at level: error, so this is the one rule that
+#    actually blocks a commit; everything else in Vocab is warning-only and
+#    is left to the PostToolUse hook and to review.
+staged="$(git diff --cached --name-only --diff-filter=ACM -- '*.rs' '*.md')"
+if [ -n "$staged" ]; then
+  baseline=".vale/baseline.tsv"
+  while IFS= read -r rel; do
+    [ -f "$rel" ] || continue
+    alerts="$(vale --minAlertLevel=error --output=line "$rel" 2>/dev/null)"
+    [ -n "$alerts" ] || continue
+    over="$(
+      printf '%s\n' "$alerts" | awk -F: -v rel="$rel" -v base="$baseline" '
+        BEGIN {
+          while ((getline line < base) > 0) {
+            if (line ~ /^#/ || line ~ /^[[:space:]]*$/) { continue }
+            split(line, b, "\t")
+            if (b[1] == rel) { was[b[2]] = b[3] + 0 }
+          }
+        }
+        { check = $4; now[check]++; text[check] = text[check] $0 "\n" }
+        END {
+          for (c in now) if (now[c] > was[c]) {
+            printf "%s: %d alert(s), baseline %d\n", c, now[c], was[c]
+            printf "%s", text[c]
+          }
+        }
+      '
+    )"
+    if [ -n "$over" ]; then
+      echo "pre-commit: new error-level alerts in $rel, above baseline:" >&2
+      printf '%s\n' "$over" >&2
+      fail=1
+    fi
+  done <<<"$staged"
+fi
+
+if [ "$fail" -ne 0 ]; then
+  echo >&2
+  echo "pre-commit: fix the above, or regenerate .vale/baseline.tsv with" >&2
+  echo ".claude/hooks/baseline.sh if the alert is accepted as pre-existing." >&2
+  exit 1
+fi
+exit 0

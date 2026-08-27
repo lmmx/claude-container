@@ -1,0 +1,35 @@
+# Hedges and open-ended phrases harvested from the INCOSE GtWR catalogue
+# before .vale/styles/Incose/ was deleted (see docs/journal/2026-08-26-incose-comment-lint.md
+# for the full negative result: 751 alerts from the seven shipped Incose rules,
+# 3 worth acting on). These four are the ones that measured non-zero and were not
+# noise on this codebase's own comments; everything from qr0005, qr0020, qr0026,
+# qr0034 and qr0036 was at or near zero hits and is not here.
+#
+# Sources, one group per catalogue rule:
+#   qr0007_precision_avoidadverbs   -- usually, approximately, sufficiently, typically
+#   qr0009_precision_noescapeclauses -- the six escape-clause phrases
+#   qr0010_precision_noopenended    -- the three open-ended phrases ('etc.' as a raw
+#                                       pattern, since the trailing \b after a literal
+#                                       dot never matches as a token)
+#   qr0017_nonambiguity_avoidandor  -- and/or
+#
+# Collision check: every term below was grepped against src/, tests/, examples/,
+# docs/ and README.md before shipping. None collided with this codebase's
+# vocabulary -- unlike 'holds' and 'just' in LLMRegister.yml, none of these needed
+# a negative-lookahead narrowing. If one starts firing on a legitimate use, narrow
+# it the same way rather than dropping it.
+extends: existence
+message: "'%s' is vague or ambiguous (INCOSE-derived): say what actually happens, how much, or which case is meant, so the comment can be checked against the code."
+level: warning
+ignorecase: true
+nonword: true
+raw:
+  # qr0007 -- vague adverbs.
+  - '\b(?:usually|approximately|sufficiently|typically)\b'
+  # qr0009 -- escape clauses.
+  - '|\b(?:so far as is possible|as little as possible|as much as possible|if it should prove necessary|where possible|if practicable)\b'
+  # qr0010 -- open-ended clauses.
+  - '|\b(?:including but not limited to|and so on)\b'
+  - '|\betc\.'
+  # qr0017 -- ambiguous and/or.
+  - '|\band/or\b'
