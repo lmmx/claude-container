@@ -81,12 +81,12 @@ pub struct Args {
 
     /// This session works with GitHub: identity, network and credential, in one flag
     ///
-    /// Implies --git and --allow github, and starts the git sidecar that holds your SSH
+    /// Implies --git and --allow github, and starts the git sidecar that stores your SSH
     /// key. Bare, the session can clone and fetch, including private repositories.
     /// `--github=push` also lets it push.
     ///
     /// The key is mounted into the sidecar and never into the workspace, so nothing the
-    /// agent runs can read it. The sidecar decides which git operations it will carry,
+    /// agent runs can read it. The sidecar decides which git operations it will forward,
     /// which is why push is a word here rather than something the workspace can choose.
     ///
     /// Conflicts with --no-gateway, which drops the compose layer declaring the internal
@@ -119,7 +119,7 @@ pub struct Args {
 
     /// Restrict the sidecar to a repository, as owner/name. Repeatable
     ///
-    /// Without one, the gateway carries any repository the key reaches, which is the
+    /// Without one, the gateway serves any repository the key reaches, which is the
     /// weaker default and is reported as such at startup.
     #[usage(
         long,
@@ -135,7 +135,7 @@ pub struct Args {
     /// the proxy log. Distinguishes a denied host from one that was allowed and still
     /// failed, from a client that never used the proxy at all.
     ///
-    /// Conflicts with --allow: the permissive configuration a probe mounts carries no
+    /// Conflicts with --allow: the permissive configuration a probe mounts contains no
     /// include line, so a group selected alongside it takes no effect and reporting it
     /// as active would describe a file that is not the file mounted.
     #[usage(
@@ -233,7 +233,7 @@ pub struct Args {
 
     /// text | json | stream-json. Needs -p
     ///
-    /// json carries cost, duration, turn count and the session id.
+    /// json reports cost, duration, turn count and the session id.
     #[usage(
         long,
         value_name = "FORMAT",

@@ -123,8 +123,8 @@ pub fn proxy_logs(env: &Env) -> String {
 
 /// A service's log so far, whether or not its container is still running.
 ///
-/// `Scope::Any` rather than `Scope::Running`, because the log worth reading is usually the
-/// one a container wrote on its way out.
+/// `Scope::Any` rather than `Scope::Running`, because a container that has exited still
+/// has the log worth reading.
 pub fn service_logs(env: &Env, service: &str) -> String {
     match service_container(env, service, Scope::Any) {
         Some(cid) => podman::quiet_combined(env, &["logs", &cid]).unwrap_or_default(),
@@ -187,7 +187,7 @@ fn proxy_container(env: &Env, scope: Scope) -> Option<String> {
 /// Remove a sidecar left over from an earlier session.
 ///
 /// The git gateway authenticates a keypair generated for one run, so a container that
-/// outlived its run holds the wrong `authorized_keys`. That fails loudly rather than
+/// outlived its run has the wrong `authorized_keys`. That fails loudly rather than
 /// silently, but it fails as a public key rejection against a key the user never chose,
 /// which is a poor thing to have to diagnose.
 pub fn remove_stale_service(env: &Env, service: &str) {

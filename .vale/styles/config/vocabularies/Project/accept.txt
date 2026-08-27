@@ -1,0 +1,94 @@
+# Project vocabulary: domain nouns that must not trip
+# Incose.qr0014_nonambiguity_correctspelling.
+#
+# Seeded from identifiers declared in src/ (fn/struct/enum/const/static/let/mod/
+# type names, split on '_' and camelCase) intersected with what Vale's default
+# dictionary actually rejects, plus the terms the dictionary rejected in the
+# existing comments. Entries are regular expressions, one per line; the leading
+# character class makes each entry case-tolerant on its first letter.
+#
+# Add a term here when a real domain noun is flagged. Do not add a term to
+# silence a genuine typo.
+[Aa]cl
+[Aa]llowlist
+[Aa]nthropic's
+[Aa]pi
+[Aa]rgs
+[Aa]rgv
+[Bb]asename
+[Cc]group
+[Cc]groups
+[Cc]laude
+[Cc]laude's
+[Cc]li
+[Cc]ompose's
+[Cc]onfig
+[Cc]onfigs
+[Dd]estructured
+[Dd]evcontainer
+[Dd]fl
+[Dd]oy
+[Dd]stdomain
+[Ee]lse's
+[Ee]nv
+[Ee]uid
+[Gg]h
+[Gg]ists
+[Gg]it's
+[Gg]itconfig
+[Gg]itgateway
+[Gg]itgw
+[Gg]ithub
+[Hh]innant's
+[Hh]ostcfg
+[Hh]ostname
+[Hh]ostnames
+[Ii]mg
+[Ii]nsteadof
+[Jj]son
+[Kk]eygen
+[Kk]eypair
+[Kk]nown_hosts
+[Ll]ibc
+[Ll]iveness
+[Ll]ookups
+[Mm]isdescribe
+[Mm]time
+[Nn]pm
+[Oo]vr
+[Pp]assthrough
+[Pp]id
+[Pp]odman
+[Pp]ositionals
+[Pp]re
+[Pp]roxied
+[Pp]ty
+[Pp]ubkey
+[Pp]wd
+[Rr]c
+[Rr]eachability
+[Rr]epo
+[Rr]epos
+[Rr]ootful
+[Ss]elinux
+[Ss]igint
+[Ss]itu
+[Ss]shd
+[Ss]shd_config
+[Ss]sl
+[Ss]tderr
+[Ss]tdout
+[Tt]eardown
+[Tt]empfile
+[Uu]id
+[Uu]nencrypted
+[Uu]nix
+[Uu]nparsed
+[Uu]rl
+[Uu]tc
+[Ww]orkspace's
+[Yy]aml
+[Yy]oe
+ACLs
+COPYed
+SELinux

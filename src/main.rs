@@ -66,7 +66,7 @@ fn main() -> ExitCode {
     let mounts = mounts::collect(&args.extra, &args.ro).unwrap_or_else(|e| fail(e));
     let selinux = host::selinux_opt();
     // `--github` is one intent -- "this session works with GitHub" -- that three separate
-    // mechanisms serve: an identity to commit with, destinations squid will carry, and a
+    // mechanisms serve: an identity to commit with, destinations squid will permit, and a
     // sidecar holding the credential. Expanded here rather than asked for three times.
     let git = args.git || args.github.is_some();
     let allow = claude_container::allow::with_github_implied(&args.allow, args.github.is_some());
@@ -168,7 +168,7 @@ fn main() -> ExitCode {
         &run_args,
     );
 
-    // The git sidecar carries a per-run key, so a leftover one from an earlier session is
+    // The git sidecar contains a per-run key, so a leftover one from an earlier session is
     // authenticating a keypair this run did not generate. It is always replaced.
     let mut services: Vec<&str> = Vec::new();
     if gateway {
@@ -201,7 +201,7 @@ fn main() -> ExitCode {
         println!("MODE: HEADLESS");
     }
 
-    // How the run ended is carried rather than reduced to an exit status here: the
+    // How the run ended is preserved rather than reduced to an exit status here: the
     // probe's report is qualified by it, because a command that failed on its own
     // produced no proxy traffic for a reason the proxy cannot report.
     let (end, elapsed) = if args.probe {
@@ -256,7 +256,7 @@ fn claude_command_line(args: &cli::Args, mounts: &[mounts::Mount]) -> Vec<String
     v
 }
 
-/// The gitconfig to mount, with a word about anything in it that is not just an identity.
+/// The gitconfig to mount, with a word about anything in it that is not only an identity.
 fn resolve_gitconfig(want: bool) -> Option<PathBuf> {
     if !want {
         return None;
@@ -420,10 +420,11 @@ fn start_gateways(env: &podman::Env, files: &[PathBuf], build: bool, services: &
 ///
 /// `up -d` reports on whether a container was started, not on what it did next. A sidecar
 /// that exits while reading its configuration therefore leaves a successful `up` behind, and
-/// the first thing to notice is the workspace some minutes later -- where the absence
-/// presents as a name that does not resolve, since only a running container is registered
-/// with the network's DNS. `ssh: Could not resolve hostname git-gateway` is what a dead
-/// sshd looks like from the other side, and it names the network rather than the fault.
+/// the first thing to notice is the workspace, when it reaches for the sidecar -- where
+/// the absence presents as a name that does not resolve, since only a running container is
+/// registered with the network's DNS. `ssh: Could not resolve hostname git-gateway` is
+/// what a dead sshd looks like from the other side, and it names the network rather than
+/// the fault.
 ///
 /// The settle interval is for exactly that failure: a container rejected by its own
 /// configuration is gone within milliseconds of the start that reported success, but not

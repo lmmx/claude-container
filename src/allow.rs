@@ -65,7 +65,7 @@ pub fn find(name: &str) -> Option<&'static Group> {
 
 /// The groups a run opens, with `--github`'s implication folded in.
 ///
-/// The sidecar carries git and nothing else, so a session told it works with GitHub still
+/// The sidecar contains git and nothing else, so a session told it works with GitHub still
 /// needs the hostnames for `gh`, the API and release downloads, which are HTTPS through
 /// squid and have no other path. Asking the user for `--allow github` as well would be
 /// asking twice for one decision.
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn github_implies_its_own_host_group() {
-        // The sidecar carries git; gh, the API and releases still go through squid.
+        // The sidecar contains git; gh, the API and releases still go through squid.
         assert_eq!(with_github_implied(&[], true), vec!["github".to_string()]);
         assert!(with_github_implied(&[], false).is_empty());
     }
@@ -240,7 +240,7 @@ mod tests {
     fn saying_it_twice_opens_the_group_once() {
         let both = with_github_implied(&["github".to_string()], true);
         assert_eq!(both, vec!["github".to_string()]);
-        // and the fragment carries one acl, not two
+        // and the fragment contains one acl, not two
         assert_eq!(fragment(&both).matches("acl cc_github").count(), 1);
     }
 

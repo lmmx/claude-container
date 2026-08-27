@@ -1,8 +1,8 @@
 //! Extra directories, and the two separate things that make one visible.
 //!
-//! `:ro` / `:rw` is the kernel boundary and holds against anything the agent spawns.
+//! `:ro` / `:rw` is the kernel boundary and is enforced against anything the agent spawns.
 //! `--add-dir` is the agent-level permission: Claude Code confines tool access to its
-//! working directory, so a mount outside `/workspace` carries no agent-reachable path
+//! working directory, so a mount outside `/workspace` is not reachable by the agent
 //! without it. Both are needed, and neither substitutes for the other.
 
 use std::collections::BTreeMap;

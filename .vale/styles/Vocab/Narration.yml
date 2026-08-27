@@ -1,0 +1,17 @@
+# Comments that restate the code they sit above.
+#
+# These openers name the mechanism the next line already shows. The fix is
+# almost always to delete the comment; where the line genuinely needs one, it
+# should say why the loop or the call is there, not that it is there.
+#
+# Anchored to the start of the comment body, so a mid-sentence "return the
+# handle to the caller" is not flagged -- only a comment that opens by narrating.
+extends: existence
+message: "'%s' restates what the code already shows. Delete the comment, or replace it with the reason the code is written this way."
+level: warning
+ignorecase: true
+nonword: true
+raw:
+  - '(?m)^\s*(?:loop over|loop through|iterate over|iterate through'
+  - '|increment the|decrement the|call the|return the|set the|get the'
+  - '|create the|create a|check if|check the|assign the|declare the)\b'

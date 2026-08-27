@@ -144,10 +144,10 @@ pub fn expand_tilde(p: &Path) -> PathBuf {
     }
 }
 
-/// Content in a gitconfig that the mount does not carry, or carries too much of.
+/// Content in a gitconfig that the mount fails to bring in, or brings in too much of.
 ///
-/// Mounting a gitconfig read-only is normally just an identity. It is not always: a
-/// `url.*.insteadOf` rewrite can carry a token inline, and a credential helper names
+/// Mounting a gitconfig read-only is normally only an identity. It is not always: a
+/// `url.*.insteadOf` rewrite can contain a token inline, and a credential helper names
 /// where more of them live. Neither is a reason to refuse the mount -- it is the user's
 /// file and their call -- but it is a reason to say so out loud.
 ///
@@ -168,8 +168,8 @@ pub fn gitconfig_credential_warnings(conf: &str) -> Vec<String> {
         if lower.contains("helper") && lower.contains('=') {
             out.push(format!("line {}: a credential helper is configured", n + 1));
         }
-        // Section names are case-insensitive in git, and a section may carry its keys on
-        // the same line, so the header is what is matched rather than the `path` key.
+        // Section names are case-insensitive in git, and a section may declare its keys
+        // on the same line, so the header is what is matched rather than the `path` key.
         if lower.starts_with("[includeif") {
             out.push(format!(
                 "line {}: an includeIf directive names a file that is not mounted",

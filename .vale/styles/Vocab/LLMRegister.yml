@@ -1,0 +1,120 @@
+# LLM register tells. One flat, alphabetised swap list -- nothing clever.
+#
+# This is the file to hand-edit. Add a pair, keep the list alphabetised by the
+# observed term, and give a replacement that reads naturally where the message
+# quotes it. Where a term has no single clean replacement, still name the most
+# likely one: a meta-instruction in the replacement slot renders as a broken
+# sentence, because the message interpolates the swap pair.
+#
+# The message demotes the replacement to a suggestion on purpose. This rule
+# flags the right line about 95% of the time and names the right replacement
+# about 52% (.vale/RUNDOWN.md), so a message reading "Use 'contains' instead of
+# 'carries'." hands a reader a ready-made minimal edit that is a coin flip on
+# the merits -- and taking it clears the alert whether or not the sentence
+# improved. `%[2]s` is the observed term and `%[1]s` the suggestion; the indexed
+# form is what lets the observed term come first. .vale/wooden-fixes.sh finds
+# edits that took the suggestion and changed nothing else.
+#
+# 'just' and 'simply' are the awkward pair: the right fix is nearly always to
+# delete the word, but the swap slot has to hold a word, so it holds the most
+# likely replacement instead of an instruction to delete.
+#
+# Inflections get their own line rather than a shared `carr(?:y|ies|ied)` group,
+# because the replacement is a fixed string: one group would render "Use
+# 'contain' instead of 'carries'". Flat and grammatical beats compact.
+#
+# Two entries carry a negative lookahead, and only two. Both words are
+# polysemous and only one sense is a tell:
+#   holds  -- the storage sense is the tell; "holds against", "holds when",
+#             "holds true" and "holds for" are ordinary English.
+#   just   -- the filler sense is the tell; "it just widened" is temporal.
+# Narrowing these was measured, not guessed: before it, 5 of 6 `holds` alerts
+# on this codebase were the non-storage sense. See .vale/RUNDOWN.md.
+#
+# `underscores?` needs its object, because a bare `underscore` is the `_`
+# character and this repo's docs discuss underscore substitution as a naming
+# convention. Measured: the bare form produced one false positive on docs/.
+#
+# Sources for the additions beyond the original ten seeds: claudisms.ai,
+# github.com/CWOnline/AIWords, and the Max Planck finding on post-2022 usage
+# spikes (delve, underscore, pivotal, robust, seamless). Terms that only occur
+# in essay or marketing register were left out; every entry below is one that
+# can plausibly appear in a Rust comment or in this repo's docs.
+#
+# Four documented tells were considered and deliberately NOT added, because
+# each collides with a noun this codebase uses in earnest:
+#   harness  -- the test harness (11 occurrences)
+#   key      -- SSH keys (63 occurrences in docs alone)
+#   surface  -- a surface as a noun; the tell is the verb
+#   real     -- claudisms.ai bans "a real X"; too broad to narrow honestly
+# One entry ships with a known collision rather than an exclusion:
+#   turns on -- "the whole thing turns on trust" is the tell, "the feature
+#               turns on" is literal. Zero occurrences here, so there was
+#               nothing to measure against; remove the line if it misfires.
+extends: substitution
+message: "'%[2]s' is an LLM register tell. Say what actually happens; '%[1]s' is a suggestion that is right about half the time."
+level: error
+ignorecase: true
+swap:
+  a testament to: evidence of
+  battle-tested: proven
+  behind the scenes: internally
+  carried: contained
+  carries: contains
+  carry: contain
+  commence: start
+  compounds: accumulates
+  comprehensive: complete
+  crucial: critical
+  cutting-edge: recent
+  delve into: examine
+  does the heavy lifting: does most of the work
+  double-click on: examine
+  essential: required
+  facilitate: allow
+  facilitates: allows
+  foster: support
+  fosters: supports
+  game-changing: substantial
+  groundbreaking: new
+  'holds(?! against| when| true| for\b)': stores
+  holistic: overall
+  imperative: required
+  initiate: start
+  intricate: detailed
+  is responsible for: does
+  'just an?\b': only a
+  just the: only the
+  lean into: commit to
+  leverages: uses
+  lives at: is at
+  lives in: is in
+  load-bearing: critical
+  meticulously: carefully
+  north star: goal
+  numerous: many
+  optimal: best
+  orchestrates: runs
+  out of the box: by default
+  pave the way: lead
+  pivotal: central
+  pressure-test: test
+  production-ready: complete
+  quietly: silently
+  realm: area
+  rides on: depends on
+  robust: reliable
+  seamless: automatic
+  seamlessly: automatically
+  shed light on: explain
+  simply: only
+  subsequently: then
+  the tell: the sign
+  throughline: main point
+  transformative: substantial
+  turns on: depends on
+  under the hood: internally
+  'underscores? (?=the |how |why |that )': show
+  unpack: examine
+  utilizes: uses
+  vital: critical

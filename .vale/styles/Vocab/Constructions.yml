@@ -1,0 +1,41 @@
+# LLM register tells that are sentence shapes rather than words.
+#
+# These have no place in LLMRegister.yml: a substitution needs a word to swap
+# in, and the fix for every pattern below is to delete the frame and state the
+# claim. An `existence` rule says that without pretending a replacement exists.
+#
+# Grouped by what the frame does, and commented so a pattern can be removed
+# without decoding the regex:
+#
+#   1. Negative parallelism and antithesis -- "it is not just X, it is Y". The
+#      most-cited Claude tell, and the one that survives into technical prose
+#      because it sounds like precision.
+#   2. Throat-clearing -- announcing that a point is coming instead of making it.
+#   3. Overclaim -- asserting importance in place of explaining behaviour.
+#
+# Sources: claudisms.ai (negative parallelism, cleft contrasts, dichotomy
+# framing, value-claim filler), explainx.ai on Opus 5 (antithesis, "worth
+# stating plainly", "full stop").
+extends: existence
+message: "'%s' is a frame, not a claim. Delete it and state the thing directly."
+level: warning
+ignorecase: true
+nonword: true
+raw:
+  # 1. Negative parallelism and antithesis.
+  - '\bit(?:''s| is) not (?:just|only) \w+'
+  - '|\bnot (?:just|only) \w+,? but\b'
+  - '|\bis(?:n''t| not) (?:about )?\w+[,.] it(?:''s| is)\b'
+  # 2. Throat-clearing.
+  - '|\bit(?:''s| is) (?:worth|important to) (?:noting|noted|pointing out)\b'
+  - '|\bworth (?:noting|stating plainly|saying)\b'
+  - '|\bthe point (?:here )?is\b'
+  - '|\bat its core\b'
+  - '|\bat the end of the day\b'
+  - '|\bwhen it comes to\b'
+  - '|\bhere(?:''s| is) where it gets\b'
+  # 3. Overclaim.
+  - '|\bcannot be overstated\b'
+  - '|\bfull stop[.,]'
+  - '|\bthe (?:whole|entire) point\b'
+  - '|\bthe only thing that matters\b'

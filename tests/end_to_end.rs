@@ -29,7 +29,7 @@ struct Gateway {
     /// Whether the container wrote it to stderr rather than stdout.
     ///
     /// Squid splits the two: `access_log` goes to `stdio:/dev/stdout` and `cache_log`,
-    /// which carries every diagnostic including the `FATAL:` line naming a configuration
+    /// which contains every diagnostic including the `FATAL:` line naming a configuration
     /// it refused, to `stdio:/dev/stderr`. A reader of stdout alone sees a dead proxy as
     /// silent.
     on_stderr: bool,
