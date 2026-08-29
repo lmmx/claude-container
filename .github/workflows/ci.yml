@@ -47,6 +47,9 @@ jobs:
       - name: Build the proxy image
         run: docker build -f assets/Dockerfile.proxy -t claude-container-proxy assets/
       - name: Parse the baseline against every --allow selection
+        # The baseline is mounted rather than read from the image, the way the runner
+        # mounts it: the image bakes no squid.conf, since its build context at run time is
+        # the cache directory and the user's own file lives in the config directory.
         # The empty selection is included because the fragment is written on every run
         # and squid refuses to start on a missing include, so the file with no groups in
         # it is mounted more often than any other. `$sel` is unquoted so that the empty
@@ -62,6 +65,7 @@ jobs:
             echo "--- allow: ${sel:-(none)}"
             cargo run --quiet --example allow-fragment -- $sel > "$RUNNER_TEMP/allow.conf"
             docker run --rm \
+              -v "${{ github.workspace }}/assets/squid.conf:/etc/squid/squid.conf:ro" \
               -v "$RUNNER_TEMP/allow.conf:/etc/squid/conf.d/allow.conf:ro" \
               claude-container-proxy squid -k parse -f /etc/squid/squid.conf
           done

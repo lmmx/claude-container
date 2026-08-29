@@ -4,7 +4,11 @@ RUN apk add --no-cache squid=6.9-r0 \
  && mkdir -p /var/cache/squid /var/log/squid /etc/squid/conf.d \
  && chown -R squid:squid /var/cache/squid /var/log/squid
 
-COPY squid.conf /etc/squid/squid.conf
+# No configuration is baked. The runner mounts this run's file over
+# /etc/squid/squid.conf (compose.locked.yml), so a copy here would be the one file the
+# image never reads -- and the build context is the cache directory, which holds no
+# squid.conf: that file is seeded to the config directory for the user to edit, and a
+# `COPY squid.conf` here fails the build with "no such file or directory".
 
 USER squid
 EXPOSE 3128

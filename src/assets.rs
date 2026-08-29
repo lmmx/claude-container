@@ -53,6 +53,10 @@ const CACHED: &[(&str, &str)] = &[
     ),
     ("git-policy", include_str!("../assets/git-policy")),
     (
+        "git-gateway-entrypoint",
+        include_str!("../assets/git-gateway-entrypoint"),
+    ),
+    (
         "verify-egress.sh",
         include_str!("../assets/verify-egress.sh"),
     ),
@@ -100,7 +104,9 @@ impl Assets {
         }
         // verify-egress.sh is mounted onto PATH inside the container and has to be
         // executable there. git-policy is COPYed into the sidecar image, which preserves
-        // the mode it has here.
+        // the mode it has here. git-gateway-entrypoint is COPYed too and needs no mode
+        // set: Dockerfile.gitgateway chmods both to 0555 after the copy, so the mode this
+        // one carries is a convenience for running it on the host, not a requirement.
         make_executable(&dir.join("verify-egress.sh"));
         make_executable(&dir.join("git-policy"));
 
@@ -244,6 +250,72 @@ fn make_executable(path: &Path) {
         if perms.mode() & 0o111 != 0o111 {
             perms.set_mode(perms.mode() | 0o755);
             let _ = fs::set_permissions(path, perms);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CACHED;
+
+    fn is_staged(name: &str) -> bool {
+        CACHED.iter().any(|(staged, _)| *staged == name)
+    }
+
+    /// The compose files build with the cache directory as their context, and that
+    /// directory holds `CACHED` and nothing else. A Dockerfile that copies a file absent
+    /// from the list builds only from a checkout of `assets/`, where the file sits beside
+    /// the Dockerfile -- which is how `.github/workflows/ci.yml` builds both images, so CI
+    /// passes while an installed binary's `--build` stops at that instruction with
+    /// `copier: stat: no such file or directory`.
+    #[test]
+    fn every_dockerfile_copy_source_is_staged() {
+        for (name, body) in CACHED {
+            if !name.starts_with("Dockerfile.") {
+                continue;
+            }
+            for line in body.lines() {
+                let Some(rest) = line.trim().strip_prefix("COPY ") else {
+                    continue;
+                };
+                // `COPY [--flag] src... dest`: every field but the last names a source.
+                let fields: Vec<&str> = rest.split_whitespace().collect();
+                if fields.len() < 2 {
+                    continue;
+                }
+                for &src in &fields[..fields.len() - 1] {
+                    if src.starts_with("--") {
+                        continue;
+                    }
+                    assert!(
+                        is_staged(src),
+                        "{name} copies `{src}`, which prepare() does not write to the \
+                         build context; add it to CACHED or stop copying it"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The same failure one level up: a `dockerfile:` key naming a file the cache
+    /// directory does not hold fails before any instruction runs.
+    #[test]
+    fn every_compose_dockerfile_is_staged() {
+        for (name, body) in CACHED {
+            if !name.starts_with("compose.") {
+                continue;
+            }
+            for line in body.lines() {
+                let Some(rest) = line.trim().strip_prefix("dockerfile:") else {
+                    continue;
+                };
+                let referenced = rest.trim().rsplit('/').next().unwrap_or_default();
+                assert!(
+                    is_staged(referenced),
+                    "{name} builds from `{referenced}`, which prepare() does not write to \
+                     the cache directory"
+                );
+            }
         }
     }
 }
