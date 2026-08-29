@@ -11,6 +11,16 @@ services:
     # command line. Args after the service name on `podman compose run` become the
     # command and land as trailing arguments to this.
     entrypoint: ["claude", "--dangerously-skip-permissions"]
+    environment:
+      # Render into the terminal's normal buffer rather than the alternate screen.
+      #
+      # A TUI that takes the alternate screen restores what was underneath it on exit, so
+      # everything the session drew -- including the id it prints for resuming -- is gone by
+      # the time the shell prompt comes back. Only what the runner writes after the container
+      # exits survives, which is a poor place for the session's own last words to be.
+      #
+      # Set to 0 to get the full-screen behaviour back for one run.
+      CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN: ${CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN:-1}
     # Nothing in the workspace runs as root, so there is nothing for a capability to
     # grant. Memory limits are not here: rootless podman errors out rather than
     # ignoring them when the memory controller is not delegated, so the runner probes
