@@ -20,8 +20,16 @@ use usage::Cli;
 // the shell version did by accident: `claude-container --typo ~/repo` silently took
 // `--typo` as the workspace directory. An unknown flag is a mistake, and `--` is the way
 // to mean one literally.
+// `group("git-upstream")` is mutual exclusion over the two flags that start the sidecar.
+// The sidecar holds one credential and dials one destination, so naming two destinations
+// asks for something it is not shaped to be -- see `docs/architecture.md`.
 #[derive(Cli, Debug)]
-#[usage(bin = "claude-container", version, unknown_flags = "error")]
+#[usage(
+    bin = "claude-container",
+    version,
+    unknown_flags = "error",
+    group("git-upstream")
+)]
 pub struct Args {
     // ---- container ----
     /// Force a rebuild of the container image
@@ -98,35 +106,84 @@ pub struct Args {
         value_name = "MODE",
         choices("push"),
         conflicts("--no-gateway"),
+        group = "git-upstream",
         help_heading = "Container options"
     )]
     pub github: Option<Option<String>>,
 
-    /// The SSH key the sidecar authenticates to GitHub with
+    /// Run the git sidecar against a host that is not GitHub, as user@host[:port]
     ///
-    /// Mounted read-only into the sidecar and nowhere else. Must be unencrypted: a
-    /// container running non-interactively has nothing to answer a passphrase with.
-    /// Defaults to ~/.ssh/id_ed25519. Not declared as a parser default: a default value
-    /// counts as present for `requires`, which would demand --github on every run.
+    /// The same three mechanisms `--github` grants, pointed elsewhere: an identity to
+    /// commit with, a sidecar holding the SSH key, and a url rewrite so the workspace's
+    /// existing remotes reach it. `--allow` is not implied, since a self-hosted git host
+    /// is not an HTTP destination the workspace has any reason to reach.
+    ///
+    /// The upstream's host key is taken from this machine's ~/.ssh/known_hosts, narrowed
+    /// to that one host. A host with no entry there stops the run rather than being
+    /// trusted on first sight; connect to it once from here first.
+    ///
+    /// An mDNS name -- anything under .local -- is resolved here and the address is pinned
+    /// into the sidecar's /etc/hosts, because a container resolves through a stub that no
+    /// mDNS responder answers.
+    ///
+    /// Grants read only. Add --git-push for the rest, as `--github=push` does there.
+    #[usage(
+        long,
+        value_name = "DEST",
+        conflicts("--no-gateway"),
+        group = "git-upstream",
+        help_heading = "Container options"
+    )]
+    pub git_upstream: Option<String>,
+
+    /// Let the --git-upstream sidecar carry a push, not only a fetch
+    ///
+    /// The `--github=push` of the generic flag. Spelled separately rather than as
+    /// `--git-upstream=user@host=push`, which is not a value anything would want to type.
+    #[usage(long, requires("--git-upstream"), help_heading = "Container options")]
+    pub git_push: bool,
+
+    /// Read the upstream's host key from PATH instead of ~/.ssh/known_hosts
+    ///
+    /// For a host whose key is recorded somewhere other than the default file. Only the
+    /// entries matching the upstream are carried into the sidecar; the rest of the file
+    /// names hosts the run has no business reaching.
     #[usage(
         long,
         value_name = "PATH",
         value_hint = ValueHint::FilePath,
-        requires("--github"),
+        requires("--git-upstream"),
+        help_heading = "Container options"
+    )]
+    pub git_known_hosts: Option<PathBuf>,
+
+    /// The SSH key the sidecar authenticates to the upstream with
+    ///
+    /// Mounted read-only into the sidecar and nowhere else. Must be unencrypted: a
+    /// container running non-interactively has nothing to answer a passphrase with.
+    /// Defaults to ~/.ssh/id_ed25519. Not declared as a parser default: a default value
+    /// counts as present for `requires`, which would demand a sidecar on every run.
+    // No `requires`, unlike the parser-level check this carried while --github was the only
+    // flag that started a sidecar. `requires` is a conjunction over flag selectors with no
+    // spelling for "one of this group", so `Args::sidecar_flag_without_sidecar` asks it.
+    // A doc comment would put that in --help, where it describes nothing the user types.
+    #[usage(
+        long,
+        value_name = "PATH",
+        value_hint = ValueHint::FilePath,
         help_heading = "Container options"
     )]
     pub git_key: Option<PathBuf>,
 
-    /// Restrict the sidecar to a repository, as owner/name. Repeatable
+    /// Restrict the sidecar to a repository. Repeatable
+    ///
+    /// `owner/name` for GitHub, and the path the far side serves it at for anything else:
+    /// the gate compares whole paths, with a leading slash and a trailing `.git`
+    /// normalized away on both sides.
     ///
     /// Without one, the gateway serves any repository the key reaches, which is the
     /// weaker default and is reported as such at startup.
-    #[usage(
-        long,
-        value_name = "REPO",
-        requires("--github"),
-        help_heading = "Container options"
-    )]
+    #[usage(long, value_name = "REPO", help_heading = "Container options")]
     pub git_repo: Vec<String>,
 
     /// Run once with permissive egress and report what the gateway saw, then exit
@@ -308,6 +365,25 @@ pub struct Args {
 }
 
 impl Args {
+    /// The sidecar-shaped flag a run named without asking for a sidecar, if there is one.
+    ///
+    /// `--git-key` and `--git-repo` carried `requires("--github")` while `--github` was the
+    /// only flag that started a sidecar, and the parser enforced it. Two flags start one
+    /// now; `requires` is a conjunction over flags and has no spelling for "either of
+    /// these", so the same question is asked here.
+    pub fn sidecar_flag_without_sidecar(&self) -> Option<&'static str> {
+        if self.github.is_some() || self.git_upstream.is_some() {
+            return None;
+        }
+        if self.git_key.is_some() {
+            return Some("--git-key");
+        }
+        if !self.git_repo.is_empty() {
+            return Some("--git-repo");
+        }
+        None
+    }
+
     /// The flags that need claude.ai, which the restricted allowlist may not permit.
     pub fn remote_flags(&self) -> Vec<&'static str> {
         let mut v = Vec::new();

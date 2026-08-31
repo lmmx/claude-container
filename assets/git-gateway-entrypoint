@@ -34,6 +34,11 @@ line() {
     line GIT_GATEWAY_PUSH "${GIT_GATEWAY_PUSH:-0}"
     line GIT_GATEWAY_REPOS "${GIT_GATEWAY_REPOS:-}"
     line GIT_GATEWAY_UPSTREAM "${GIT_GATEWAY_UPSTREAM:-git@github.com}"
+    # Written empty when the run named no port and no upstream of its own, which is the
+    # spelling git-policy turns back into the defaults it compiles in: no -p argument, and
+    # the GitHub host key this image keyscanned at build time.
+    line GIT_GATEWAY_PORT "${GIT_GATEWAY_PORT:-}"
+    line GIT_GATEWAY_KNOWN_HOSTS "${GIT_GATEWAY_KNOWN_HOSTS:-}"
 } > "$POLICY"
 chmod 0444 "$POLICY"
 

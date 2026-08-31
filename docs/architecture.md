@@ -11,13 +11,14 @@ function moved, it does not.
 ## The boundary this program draws
 
 One sentence: **an untrusted workspace is given a route to the network that it cannot
-reconfigure, and a route to GitHub that never puts a GitHub credential inside it.**
+reconfigure, and a route to one git host that never puts that host's credential inside it.**
 
 ```
         trusted                                              external
    ┌──────────────┐                                    ┌──────────────┐
-   │     host     │  real ssh key, ~/.gitconfig,       │    GitHub    │
-   │              │  the allowlist, the flags           │  api.github  │
+   │     host     │  real ssh key, ~/.gitconfig,       │ the upstream │
+   │              │  known_hosts, the allowlist,        │  github.com  │
+   │              │  the flags                          │  or your own │
    └──────┬───────┘                                    └──────▲───────┘
           │ mounts, per run                                   │
           ▼                                                   │
@@ -50,23 +51,38 @@ detail about what those two permit.
 - **The gateway is trusted, and is therefore a target.** Moving the credential out of the
   workspace put it somewhere; that somewhere is now the thing worth attacking. Treat the
   sidecar's image, its sshd, and `git-policy` as security-sensitive, not as helpers.
-- **GitHub is external.** Its host key is verified by the gateway. The gateway's own host key
-  is not verified by the workspace (see Hazards).
+- **The upstream is external.** Its host key is verified by the gateway before any credential
+  is offered, and the workspace verifies the gateway's host key in the same way (see
+  Hazards). Which key the gateway checks against depends on which upstream: GitHub's is
+  keyscanned into the image at build and pinnable by fingerprint, and any other host's comes
+  from the *host's* `~/.ssh/known_hosts`, narrowed to that host and mounted per run.
+- **The host's `known_hosts` is trusted, as part of trusting the host.** It records keys the
+  user accepted on connections this program had no part in, which is what makes it usable as
+  the material for a check the workspace cannot influence. Nothing falls back to
+  `ssh-keyscan` at run time: that accepts whatever answers on the network at the moment the
+  run starts, and calling the result verification would make the check decorative.
 
 ## What the gateway guarantees
 
-- The workspace never holds a GitHub credential. It holds a per-run keypair that authenticates
-  one hop on an internal network and is worthless anywhere else.
+- The workspace never holds the upstream's credential. It holds a per-run keypair that
+  authenticates one hop on an internal network and is worthless anywhere else.
 - No session on the gateway becomes a shell, a tunnel, a port forward or an agent socket.
 - A request is never forwarded as received. The operation and the repository path are
   validated and the outbound command is rebuilt from them.
 - The credential's *authority* is narrowed per run: read or write, and optionally a named set
   of repositories.
+- The workspace is never told where the upstream is. Its remotes are rewritten onto the
+  sidecar's service name, and for a name only this machine's resolver can answer, the address
+  is written into the sidecar's `/etc/hosts` and nowhere the workspace can read.
 
 ## What it does not guarantee
 
-- It does not reduce what the key can do on GitHub. Without `--git-repo`, the run reaches
-  every repository that key reaches. The allowlist is the only thing that narrows it.
+- It does not reduce what the key can do on the upstream. Without `--git-repo`, the run
+  reaches every repository that key reaches. The allowlist is the only thing that narrows it.
+- It does not carry two upstreams. One sidecar holds one key and dials one host, and the url
+  rewrite collapses every remote onto the service name, so the destination a request was
+  meant for is not recoverable by the time the gate sees it. `--github` and `--git-upstream`
+  therefore exclude one another rather than accumulating.
 - It does not cover the GitHub API. `--github` also opens `github.com` and `api.github.com` to
   the workspace through the proxy, with no credential attached. That path is governed by
   whether a token is reachable from inside the workspace, not by the gateway.
@@ -103,6 +119,15 @@ key it holds and a client that pinned one of several would reject the others wit
 indistinguishable from an attack; and the `known_hosts` entry is spelled `[host]:port`, which
 is the only form ssh consults when the port is not 22.
 
+**A name is resolved on one side of the boundary and used on the other.** An mDNS name is
+answered by multicast through the host's `nsswitch` stack, and a container has neither that
+stack nor a unicast server authoritative for the zone. So the runner resolves the upstream's
+name and pins the answer into the sidecar's `/etc/hosts`. Two consequences follow and both
+are properties of the design: the answer is as good as this machine's resolver was at the
+moment the run started, and it is fixed for the life of the container. The compensating
+control is that the host key is checked against an entry keyed by the *name*, so an address
+that has moved to another machine fails the check rather than being connected to.
+
 **The proxy is still reached with no authentication.** The workspace trusts whatever answers
 to `proxy:3128`. That is the same trust the gateway no longer requires, and it is the weakest
 remaining link on `caged`.
@@ -128,6 +153,10 @@ it, and the host's own files are never re-permissioned to achieve that.
 
 - The decision the gate makes, and its refusals: `assets/git-policy`, with
   `assets/git-policy-test.sh` beside it. The test suite runs without a container.
+- A policy field the gate reads: three files, or it silently reads as absent.
+  `assets/compose.gitgateway.yml` sets it, `assets/git-gateway-entrypoint` copies it into the
+  policy file because sshd hands a session a fresh environment, and `assets/git-policy` reads
+  it back. `assets/git-policy-test.sh` asserts the second and third agree.
 - What the sidecar is allowed to be: `assets/Dockerfile.gitgateway`,
   `assets/sshd_gitgateway.conf`, and the service block in `assets/compose.gitgateway.yml`.
 - What reaches the sidecar per run, and the per-run keypair: `src/gitgateway.rs`.

@@ -42,6 +42,25 @@ fn main() -> ExitCode {
         return ExitCode::from(precondition::run());
     }
 
+    // The two argument-shaped checks the parser cannot make, before anything with a side
+    // effect: `HostConfig::resolve` seeds a default allowlist into the config directory and
+    // `Assets::prepare` writes the stack out, and neither belongs to a command line that was
+    // never going to run.
+    //
+    // `requires` is a conjunction over flag selectors and two different flags start a
+    // sidecar, so "one of this group" has no spelling in the spec. The upstream is validated
+    // here and parsed again in `resolve_git_gateway`, which keeps that function readable
+    // without a value threaded through everything in between; `Upstream::parse` is pure.
+    if let Some(flag) = args.sidecar_flag_without_sidecar() {
+        fail(format!(
+            "{flag} configures the git sidecar, and this run starts none.\n       \
+             Add --github for GitHub, or --git-upstream user@host for anything else."
+        ));
+    }
+    if let Some(dest) = &args.git_upstream {
+        gitgateway::or_fail(gitgateway::Upstream::parse(dest));
+    }
+
     let hostcfg = host::HostConfig::resolve();
     let assets = Assets::prepare();
     if assets.external {
@@ -68,7 +87,9 @@ fn main() -> ExitCode {
     // `--github` is one intent -- "this session works with GitHub" -- that three separate
     // mechanisms serve: an identity to commit with, destinations squid will permit, and a
     // sidecar holding the credential. Expanded here rather than asked for three times.
-    let git = args.git || args.github.is_some();
+    let git = args.git || args.github.is_some() || args.git_upstream.is_some();
+    // `--allow github` is not implied by `--git-upstream`: a self-hosted git host is reached
+    // over SSH through the sidecar and is not an HTTP destination the proxy has any part in.
     let allow = claude_container::allow::with_github_implied(&args.allow, args.github.is_some());
 
     let gitconfig = resolve_gitconfig(git);
@@ -124,6 +145,7 @@ fn main() -> ExitCode {
         compose::PlanInput {
             gateway,
             git_gateway: gitgw.is_some(),
+            git_upstream: gitgw.as_ref().and_then(git_upstream_layer),
             headless,
             ro_workspace: args.ro_workspace,
             workspace: &workspace,
@@ -141,7 +163,10 @@ fn main() -> ExitCode {
         host_dir: hostcfg.dir.display().to_string(),
         squid_conf: assets.squid_conf_for(allowlist).display().to_string(),
         squid_allow: allow_fragment.display().to_string(),
-        extra: gitgw.as_ref().map(git_gateway_env).unwrap_or_default(),
+        extra: gitgw
+            .as_ref()
+            .map(gitgateway::Session::compose_env)
+            .unwrap_or_default(),
     };
 
     // --self-test replaces the entrypoint rather than appending to it: the service's
@@ -282,14 +307,34 @@ fn resolve_gitconfig(want: bool) -> Option<PathBuf> {
 
 /// The git sidecar's per-run material, or nothing when it was not asked for.
 ///
-/// A missing key does not stop the run. `--github` is a statement about the session, and
-/// most of what it grants -- an identity, `gh`, public clone over HTTPS -- needs no
-/// credential at all. Refusing to start would deny all of that over the part the user may
-/// not have needed. `--github=push` is different: it names an operation that cannot happen
-/// without the key, so it fails rather than starting a session that will refuse every push.
+/// A missing key does not stop a `--github` run. `--github` is a statement about the
+/// session, and most of what it grants -- an identity, `gh`, public clone over HTTPS --
+/// needs no credential at all. Refusing to start would deny all of that over the part the
+/// user may not have needed. `--github=push` is different: it names an operation that cannot
+/// happen without the key, so it fails rather than starting a session that will refuse every
+/// push.
+///
+/// `--git-upstream` is the second case throughout. It grants nothing but the sidecar -- no
+/// allowlist group, no second transport -- so a run of it without a usable key is a run of
+/// nothing, and it fails for a missing key whether or not push was asked for.
 fn resolve_git_gateway(args: &cli::Args) -> Option<gitgateway::Session> {
-    let mode = args.github.as_ref()?;
-    let access = gitgateway::or_fail(gitgateway::Access::parse(mode.as_deref()));
+    let (upstream, access) = match (&args.github, &args.git_upstream) {
+        (Some(mode), _) => (
+            gitgateway::Upstream::github(),
+            gitgateway::or_fail(gitgateway::Access::parse(mode.as_deref())),
+        ),
+        // `--git-push` rather than a value on the flag, so the two halves of "where" and
+        // "how much" stay one word each.
+        (_, Some(dest)) => (
+            gitgateway::or_fail(gitgateway::Upstream::parse(dest)),
+            if args.git_push {
+                gitgateway::Access::Push
+            } else {
+                gitgateway::Access::Read
+            },
+        ),
+        _ => return None,
+    };
     let named = args.git_key.is_some();
     let key = match &args.git_key {
         Some(p) => host::expand_tilde(p),
@@ -298,8 +343,9 @@ fn resolve_git_gateway(args: &cli::Args) -> Option<gitgateway::Session> {
 
     if !key.is_file() {
         // Naming a key that is not there is a typo; not having the default one is a
-        // situation. They get different answers.
-        if named || access == gitgateway::Access::Push {
+        // situation. They get different answers -- except under --git-upstream, where the
+        // sidecar is the whole of what was asked for and a session without it does nothing.
+        if named || access == gitgateway::Access::Push || args.git_upstream.is_some() {
             host::fail(format!("git gateway: no such key: {}", key.display()));
         }
         eprintln!(
@@ -319,27 +365,57 @@ fn resolve_git_gateway(args: &cli::Args) -> Option<gitgateway::Session> {
         ));
     }
 
-    let session = gitgateway::or_fail(gitgateway::Session::prepare(&key, access, &args.git_repo));
+    // The two things that make an upstream verifiable, gathered before the session so that a
+    // host with no recorded key stops the run rather than reaching a sidecar that then
+    // refuses every connection with a host key warning.
+    let (known_hosts, address) = if upstream.is_github() {
+        (None, None)
+    } else {
+        let source = args
+            .git_known_hosts
+            .as_deref()
+            .map(host::expand_tilde)
+            .unwrap_or_else(|| host::home().join(".ssh/known_hosts"));
+        let entry = gitgateway::or_fail(gitgateway::upstream_known_hosts(&upstream, &source));
+        let addr = host::resolve_host(&upstream.host).unwrap_or_else(|e| {
+            host::fail(format!(
+                "git gateway: {e}\n\
+                 \x20      The name is resolved here and pinned into the sidecar, so that was\n\
+                 \x20      this machine's resolver answering. For a .local name, check that\n\
+                 \x20      `getent hosts {}` returns an address before the run.",
+                upstream.host
+            ))
+        });
+        // A name that resolved to itself was already an address, and pinning it would put a
+        // line mapping an address to itself in the sidecar's /etc/hosts.
+        let addr = (addr != upstream.host).then_some(addr);
+        (Some(entry), addr)
+    };
+
+    let session = gitgateway::or_fail(gitgateway::Session::prepare(gitgateway::Request {
+        key: &key,
+        access,
+        repos: &args.git_repo,
+        upstream,
+        known_hosts,
+        address,
+    }));
     for line in session.describe() {
         println!("{line}");
     }
     Some(session)
 }
 
-/// The compose variables the sidecar's layer substitutes.
-fn git_gateway_env(s: &gitgateway::Session) -> Vec<(String, String)> {
-    let p = |path: &std::path::Path| path.display().to_string();
-    vec![
-        ("CLAUDE_GIT_KEY".into(), p(&s.key)),
-        ("CLAUDE_GIT_AUTHORIZED".into(), p(&s.authorized)),
-        ("CLAUDE_GIT_CLIENT_KEY".into(), p(&s.client_key)),
-        ("CLAUDE_GIT_SSH_CONFIG".into(), p(&s.ssh_config)),
-        ("CLAUDE_GIT_HOST_KEY".into(), p(&s.host_key)),
-        ("CLAUDE_GIT_KNOWN_HOSTS".into(), p(&s.known_hosts)),
-        ("CLAUDE_GIT_INSTEADOF".into(), p(&s.insteadof)),
-        ("CLAUDE_GIT_PUSH".into(), s.access.push_env().into()),
-        ("CLAUDE_GIT_REPOS".into(), s.repos_env()),
-    ]
+/// The sidecar's per-run compose lines, for an upstream the image knows nothing about.
+///
+/// `None` for GitHub, whose host key is baked and whose name public DNS answers, so the
+/// generated layer has nothing to add to the service `compose.gitgateway.yml` declares.
+fn git_upstream_layer(s: &gitgateway::Session) -> Option<compose::UpstreamLayer<'_>> {
+    Some(compose::UpstreamLayer {
+        host: &s.upstream.host,
+        address: s.address.as_deref(),
+        known_hosts: s.upstream_known_hosts.as_deref()?,
+    })
 }
 
 /// Run under a deadline, so a command that blocks still yields a report.

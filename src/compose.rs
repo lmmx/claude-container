@@ -18,6 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::assets::Assets;
+use crate::gitgateway::UPSTREAM_KNOWN_HOSTS;
 use crate::host::{cgroup_limits_available, fail};
 use crate::mounts::Mount;
 
@@ -47,6 +48,10 @@ pub struct PlanInput<'a> {
     pub gateway: bool,
     /// Whether the git sidecar's layer joins the stack.
     pub git_gateway: bool,
+    /// What the sidecar needs for an upstream its image was not built against. `None` for a
+    /// run with no sidecar, and for `--github`, whose host key and name the image and public
+    /// DNS already answer for.
+    pub git_upstream: Option<UpstreamLayer<'a>>,
     pub headless: bool,
     pub ro_workspace: bool,
     pub workspace: &'a Path,
@@ -55,6 +60,22 @@ pub struct PlanInput<'a> {
     pub mem_limit: Option<&'a str>,
     /// Host `~/.gitconfig`, when `--git` asked for it and the file exists.
     pub gitconfig: Option<&'a Path>,
+}
+
+/// The two per-run facts about a non-GitHub upstream that reach the sidecar as compose.
+///
+/// Both are here rather than in `compose.gitgateway.yml` because both are decided by the
+/// run: the file is written from this machine's `known_hosts` seconds before the container
+/// starts, and the address is what this machine's resolver said just now.
+pub struct UpstreamLayer<'a> {
+    /// The name the workspace's remotes are written against, which is also the name the
+    /// sidecar's `known_hosts` entry is keyed under.
+    pub host: &'a str,
+    /// The address that name resolved to here, pinned into the sidecar's `/etc/hosts`.
+    /// `None` when the upstream was named by address to begin with.
+    pub address: Option<&'a str>,
+    /// The host key the sidecar verifies against, narrowed to `host`.
+    pub known_hosts: &'a Path,
 }
 
 pub fn plan(assets: &Assets, input: PlanInput<'_>) -> Plan {
@@ -124,16 +145,56 @@ pub fn override_body(input: &PlanInput<'_>) -> Vec<String> {
     body
 }
 
+/// The service-level lines the sidecar needs for an upstream its image predates.
+///
+/// Empty for every run that does not name one, which keeps the generated layer out of the
+/// `--github` path entirely -- a run whose sidecar is the one the image was built for
+/// generates nothing about it.
+pub fn git_gateway_body(input: &PlanInput<'_>) -> Vec<String> {
+    let Some(up) = &input.git_upstream else {
+        return Vec::new();
+    };
+    let mut body = Vec::new();
+
+    // The host resolved the name; the sidecar is told the answer. Without this an mDNS name
+    // reaches a container that has no mDNS responder to ask and no unicast server that is
+    // authoritative, and the push fails naming the network rather than the resolver.
+    if let Some(addr) = up.address {
+        body.push("    extra_hosts:".to_string());
+        body.push(format!("      - \"{}:{addr}\"", up.host));
+    }
+
+    // Read-only, like every other credential-shaped mount the sidecar takes: the gate does
+    // not get to edit the list of keys it is checking the far side against.
+    body.push("    volumes:".to_string());
+    body.push(format!(
+        "      - {}:{UPSTREAM_KNOWN_HOSTS}:ro{}",
+        up.known_hosts.display(),
+        input.selinux
+    ));
+
+    body
+}
+
 /// The complete generated compose file, as text.
 pub fn override_yaml(input: &PlanInput<'_>) -> Option<String> {
-    let body = override_body(input);
-    if body.is_empty() {
+    let services = [
+        ("claude-auth-workspace", override_body(input)),
+        (crate::gitgateway::SERVICE, git_gateway_body(input)),
+    ];
+    if services.iter().all(|(_, body)| body.is_empty()) {
         return None;
     }
-    let mut text = String::from("services:\n  claude-auth-workspace:\n");
-    for line in &body {
-        text.push_str(line);
-        text.push('\n');
+    let mut text = String::from("services:\n");
+    for (name, body) in &services {
+        if body.is_empty() {
+            continue;
+        }
+        text.push_str(&format!("  {name}:\n"));
+        for line in body {
+            text.push_str(line);
+            text.push('\n');
+        }
     }
     Some(text)
 }

@@ -132,6 +132,42 @@ pub fn gitconfig() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// The address a name resolves to *here*, for a container that cannot resolve it itself.
+///
+/// The reason this exists is `.local`. A name in that zone is answered by mDNS -- multicast
+/// on the local segment, resolved through `nss-mdns` and Avahi -- and a container resolves
+/// through its own stub, which forwards to the upstream nameservers and gets NXDOMAIN for a
+/// zone no unicast server is authoritative for. The host has the resolver; the container has
+/// the connection to make. So the host resolves and the answer is pinned into the container's
+/// `/etc/hosts`.
+///
+/// `to_socket_addrs` rather than a DNS query, because getaddrinfo is what consults
+/// `nsswitch.conf` and therefore what knows about mDNS at all. The port is arbitrary and
+/// discarded; the call takes one.
+pub fn resolve_host(host: &str) -> Result<String, String> {
+    use std::net::ToSocketAddrs;
+    // An address needs no resolving and has nothing to pin: returning it would put a
+    // pointless `1.2.3.4:1.2.3.4` line in the sidecar's /etc/hosts.
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return Ok(host.to_string());
+    }
+    let addrs = (host, 22u16)
+        .to_socket_addrs()
+        .map_err(|e| format!("{host} does not resolve on this host: {e}"))?;
+    // v4 first: the sidecar's /etc/hosts takes one entry here, and an mDNS responder that
+    // answers with both usually reaches the same service on either.
+    let mut best: Option<std::net::IpAddr> = None;
+    for a in addrs {
+        let ip = a.ip();
+        if ip.is_ipv4() {
+            return Ok(ip.to_string());
+        }
+        best.get_or_insert(ip);
+    }
+    best.map(|ip| ip.to_string())
+        .ok_or_else(|| format!("{host} resolves to no address on this host"))
+}
+
 /// Expand a leading `~` against `$HOME`.
 ///
 /// Needed because a default supplied by the argument parser is a literal string that no

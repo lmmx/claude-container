@@ -40,9 +40,21 @@ services:
     environment:
       # Policy, read by git-policy on each request. Set per run by the runner; a value the
       # workspace cannot see and cannot change.
+      #
+      # Every one of these reaches pid 1 and stops there -- sshd builds a session a fresh
+      # environment rather than passing its own -- so git-gateway-entrypoint copies the lot
+      # into the policy file before it execs sshd. A variable added here without a matching
+      # line there is a policy field that silently reads as absent.
       GIT_GATEWAY_PUSH: ${CLAUDE_GIT_PUSH:-0}
       GIT_GATEWAY_REPOS: ${CLAUDE_GIT_REPOS:-}
       GIT_GATEWAY_UPSTREAM: ${CLAUDE_GIT_UPSTREAM:-git@github.com}
+      # Empty for the default port, which ssh reaches without being told.
+      GIT_GATEWAY_PORT: ${CLAUDE_GIT_UPSTREAM_PORT:-}
+      # Empty for github.com, whose host key this image keyscanned at build time into
+      # /etc/ssh/github_known_hosts. Any other upstream is verified against a file the
+      # runner mounts per run, from the host's own known_hosts, through the generated
+      # compose layer -- so the path is named here and the mount arrives there.
+      GIT_GATEWAY_KNOWN_HOSTS: ${CLAUDE_GIT_UPSTREAM_KNOWN_HOSTS:-}
 
   claude-auth-workspace:
     volumes:
