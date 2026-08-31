@@ -16,7 +16,9 @@
 
 set -eu
 
-KNOWN_HOSTS=${GIT_GATEWAY_KNOWN_HOSTS:-/etc/ssh/github_known_hosts}
+# The image's own keyscan of github.com, used when the run named no upstream of its own.
+# Overridden per run through the policy file, below, rather than read from here.
+DEFAULT_KNOWN_HOSTS=/etc/ssh/github_known_hosts
 # Not the mount at /run/secrets/git-key, which arrives root-owned and 0600 and which this
 # account cannot open. The entrypoint copies it here as gitgw before sshd starts.
 KEY=${GIT_GATEWAY_KEY:-/run/git-key}
@@ -49,6 +51,8 @@ policy() {
         GIT_GATEWAY_PUSH) printf '%s' "${GIT_GATEWAY_PUSH:-}" ;;
         GIT_GATEWAY_REPOS) printf '%s' "${GIT_GATEWAY_REPOS:-}" ;;
         GIT_GATEWAY_UPSTREAM) printf '%s' "${GIT_GATEWAY_UPSTREAM:-}" ;;
+        GIT_GATEWAY_PORT) printf '%s' "${GIT_GATEWAY_PORT:-}" ;;
+        GIT_GATEWAY_KNOWN_HOSTS) printf '%s' "${GIT_GATEWAY_KNOWN_HOSTS:-}" ;;
     esac
 }
 
@@ -57,6 +61,9 @@ PUSH=$(policy GIT_GATEWAY_PUSH)
 REPOS=$(policy GIT_GATEWAY_REPOS)
 UPSTREAM=$(policy GIT_GATEWAY_UPSTREAM)
 UPSTREAM=${UPSTREAM:-git@github.com}
+PORT=$(policy GIT_GATEWAY_PORT)
+KNOWN_HOSTS=$(policy GIT_GATEWAY_KNOWN_HOSTS)
+KNOWN_HOSTS=${KNOWN_HOSTS:-$DEFAULT_KNOWN_HOSTS}
 
 log() {
     printf '%s git-gateway %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
@@ -123,7 +130,8 @@ if [ "$POLICY_OK" != "1" ]; then
 fi
 
 if [ "$access" = write ] && [ "${PUSH:-0}" != "1" ]; then
-    deny "push-disabled ${norm}" "push refused: this run started without --github=push"
+    deny "push-disabled ${norm}" \
+        "push refused: this run started without --github=push or --git-push"
 fi
 
 # An empty allowlist means every repository the key reaches, which is the weaker default and
@@ -144,13 +152,46 @@ fi
 
 [ -r "$KEY" ] || deny "no-key" "the gateway has no readable credential mounted"
 
+# The outbound hop verifies the upstream against this file or it does not connect, so an
+# empty or absent one is a run with nothing to check against. StrictHostKeyChecking would
+# refuse it too, one hop later and reported as a host key warning; refused here instead,
+# where the message can name a mount that did not arrive.
+[ -s "$KNOWN_HOSTS" ] || deny "no-known-hosts ${KNOWN_HOSTS}" \
+    "refused: the gateway holds no host key for ${UPSTREAM}"
+
+# The destination and the port arrive from the policy file, which only the host writes, and
+# are still checked. Both reach ssh's argv, and ssh reads a leading `-` as an option however
+# it got there: an upstream of `-oProxyCommand=...` would be a command run by this container
+# with the credential mounted. The runner validates the same two fields before it writes
+# them, so a value that fails here is a runner bug and stops rather than taking a default and
+# connecting somewhere unnamed.
+case "$UPSTREAM" in
+    -*) deny "bad-upstream ${UPSTREAM}" "refused: the gateway's upstream reads as an option" ;;
+    *[!A-Za-z0-9._@-]*) deny "bad-upstream ${UPSTREAM}" \
+        "refused: the gateway's upstream is not a plain user@host" ;;
+    ?*@?*) : ;;
+    *) deny "bad-upstream ${UPSTREAM}" "refused: the gateway's upstream names no user@host" ;;
+esac
+
+case "$PORT" in
+    "") : ;;
+    *[!0-9]*) deny "bad-port ${PORT}" "refused: the gateway was given a port that is not one" ;;
+esac
+
 # ---- out ----
 
-log "ALLOW ${access} ${op} ${norm}"
+log "ALLOW ${access} ${op} ${norm} -> ${UPSTREAM}${PORT:+:$PORT}"
+
+# The port as zero or two arguments, since ssh has no spelling for "the default port" and
+# `-p ""` is not it. `set --` builds the list; `"$@"` expands to nothing when it is empty,
+# which is the one case `set -u` makes an exception for.
+set --
+[ -z "$PORT" ] || set -- -p "$PORT"
 
 # argv, not a shell string: the remote command is rebuilt from the two values that were
 # validated above rather than forwarded as received.
 exec ssh \
+    "$@" \
     -i "$KEY" \
     -o IdentitiesOnly=yes \
     -o BatchMode=yes \

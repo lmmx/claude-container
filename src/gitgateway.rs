@@ -38,6 +38,124 @@ const KNOWN_HOSTS: &str = "/home/node/.ssh/known_hosts_gitgateway";
 /// which is a file this program only mounts and cannot read a value out of.
 pub const PORT: u16 = 2222;
 
+/// Where the upstream's `known_hosts` is mounted when the run names an upstream that is not
+/// GitHub, and the value the policy file carries so `git-policy` reads that file instead of
+/// the image's.
+///
+/// GitHub's key is baked by `assets/Dockerfile.gitgateway` from a build-time keyscan, so a
+/// `--github` run mounts nothing here and the gate falls back to the baked file. Every other
+/// upstream is verified against the host's own `known_hosts`, narrowed to the entries for the
+/// one host, which is why this is a per-run mount rather than a second baked file.
+pub const UPSTREAM_KNOWN_HOSTS: &str = "/etc/ssh/upstream_known_hosts";
+
+/// The upstream a `--github` run carries, and the one `git-policy` falls back to.
+const GITHUB_USER: &str = "git";
+const GITHUB_HOST: &str = "github.com";
+
+/// A git host the sidecar carries requests to.
+///
+/// Held as three fields rather than as the one string `ssh` is handed, because three
+/// consumers want different spellings: `ssh` takes `user@host` with the port as a separate
+/// flag, the workspace's url rewrite takes every prefix a remote could be written with, and
+/// the generated compose layer takes the host on its own to pin an address to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upstream {
+    pub user: String,
+    pub host: String,
+    /// `None` means 22, which `ssh` reaches without being told and which `known_hosts`
+    /// spells unbracketed.
+    pub port: Option<u16>,
+}
+
+impl Upstream {
+    /// The destination `--github` names, and the default `git-policy` applies when the
+    /// policy file carries no upstream.
+    pub fn github() -> Self {
+        Upstream {
+            user: GITHUB_USER.into(),
+            host: GITHUB_HOST.into(),
+            port: None,
+        }
+    }
+
+    /// Parse `--git-upstream user@host[:port]`.
+    ///
+    /// The user is required rather than defaulted. Omitting it would make the sidecar
+    /// connect as its own account name, `gitgw`, which is an account that exists only
+    /// inside this project and names nothing on the far side.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let Some((user, rest)) = s.split_once('@') else {
+            return Err(format!(
+                "--git-upstream takes user@host, and {s:?} names no user"
+            ));
+        };
+        let (host, port) = match rest.rsplit_once(':') {
+            Some((h, p)) => {
+                let n: u16 = p
+                    .parse()
+                    .map_err(|_| format!("--git-upstream: {p:?} is not a port"))?;
+                (h, Some(n))
+            }
+            None => (rest, None),
+        };
+        if user.is_empty() || host.is_empty() {
+            return Err(format!("--git-upstream: {s:?} names an empty user or host"));
+        }
+        // The host reaches an `ssh` argument, a compose `extra_hosts` entry and a git
+        // configuration key, and is rejected here rather than escaped three times. A name
+        // outside this set is a typo long before it is anything else.
+        if let Some(c) = host
+            .chars()
+            .find(|c| !c.is_ascii_alphanumeric() && !"-._".contains(*c))
+        {
+            return Err(format!(
+                "--git-upstream: {c:?} in the host {host:?} is not a name character\n\
+                 \x20      (an IPv6 literal has no spelling here; name it in ~/.ssh/config\n\
+                 \x20      on the host and give the address instead)"
+            ));
+        }
+        if user.contains(|c: char| c.is_whitespace() || c == '/') {
+            return Err(format!("--git-upstream: {user:?} is not a user name"));
+        }
+        Ok(Upstream {
+            user: user.into(),
+            host: host.into(),
+            port,
+        })
+    }
+
+    /// The one argument `ssh` is given. The port is not in it: `git-policy` passes that
+    /// as `-p`, since a `user@host:port` destination is not a spelling `ssh` accepts.
+    pub fn destination(&self) -> String {
+        format!("{}@{}", self.user, self.host)
+    }
+
+    /// The port as `git-policy` reads it from the policy file: a decimal string, or empty
+    /// for the default, which the gate turns into no `-p` argument at all.
+    pub fn port_env(&self) -> String {
+        self.port.map(|p| p.to_string()).unwrap_or_default()
+    }
+
+    /// Whether the sidecar's baked GitHub host key is the right thing to verify against.
+    ///
+    /// The port is part of the question: `git@github.com:443` is GitHub over the SSH
+    /// service on 443, and the baked entry is keyed unbracketed, so ssh never consults it.
+    pub fn is_github(&self) -> bool {
+        self.user == GITHUB_USER && self.host == GITHUB_HOST && self.port.is_none()
+    }
+
+    /// How ssh looks this host up in a `known_hosts` file.
+    ///
+    /// The bracketed `[host]:port` form is the only one consulted when the port is not 22,
+    /// which is the same rule that governs the workspace's entry for the sidecar itself.
+    pub fn known_hosts_name(&self) -> String {
+        match self.port {
+            Some(p) => format!("[{}]:{p}", self.host),
+            None => self.host.clone(),
+        }
+    }
+}
+
 /// What a run may do through the gateway.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
@@ -66,6 +184,26 @@ impl Access {
     }
 }
 
+/// Everything one run's sidecar needs that this module does not decide for itself.
+///
+/// A struct rather than five arguments, for the same reason `compose::PlanInput` is one:
+/// two of the fields are `Option`s of the same shape, and a positional call site is where
+/// they get swapped.
+pub struct Request<'a> {
+    /// The host credential. Its path is taken and its contents are never read.
+    pub key: &'a Path,
+    pub access: Access,
+    pub repos: &'a [String],
+    pub upstream: Upstream,
+    /// The upstream's host key, already read from the host's own `known_hosts`. `None` for
+    /// GitHub, whose key the sidecar's image carries from a build-time keyscan.
+    pub known_hosts: Option<String>,
+    /// The address the upstream's name resolved to on the host, pinned into the sidecar so
+    /// that the name means the same thing on both sides. `None` when the upstream is named
+    /// by address already, and for GitHub, which public DNS resolves from the sidecar.
+    pub address: Option<String>,
+}
+
 /// The generated material for one run. Removed on drop.
 pub struct Session {
     dir: PathBuf,
@@ -86,6 +224,14 @@ pub struct Session {
     pub key: PathBuf,
     pub access: Access,
     pub repos: Vec<String>,
+    /// Where requests leave for. Every other field describes the hop the workspace makes to
+    /// get here; this one describes the hop the sidecar makes on its behalf.
+    pub upstream: Upstream,
+    /// The upstream's `known_hosts`, narrowed to that host. `None` for GitHub, which the
+    /// image already carries a verified key for.
+    pub upstream_known_hosts: Option<PathBuf>,
+    /// The address the sidecar's `/etc/hosts` is given for the upstream's name.
+    pub address: Option<String>,
 }
 
 impl Drop for Session {
@@ -100,7 +246,8 @@ impl Session {
     /// The host key is not read, copied or parsed -- only its path is taken, and compose
     /// mounts it straight into the sidecar. A credential this program never opens is a
     /// credential it cannot leak into a log or an error message.
-    pub fn prepare(key: &Path, access: Access, repos: &[String]) -> Result<Self, String> {
+    pub fn prepare(req: Request<'_>) -> Result<Self, String> {
+        let key = req.key;
         if !key.is_file() {
             return Err(format!("no such key: {}", key.display()));
         }
@@ -130,7 +277,20 @@ impl Session {
         write_private(&ssh_config, &ssh_client_config())?;
 
         let insteadof = dir.join("gitconfig-gateway");
-        write_private(&insteadof, &url_rewrite())?;
+        write_private(&insteadof, &url_rewrite(&req.upstream))?;
+
+        // 0644, not 0600, and for the same reason `authorized_keys` is: the account sshd
+        // drops to is the one that opens this, and rootless podman delivers the mount owned
+        // by root. Nothing in it is secret -- a host's public key is what `ssh-keyscan`
+        // hands to anyone who asks.
+        let upstream_known_hosts = match &req.known_hosts {
+            None => None,
+            Some(body) => {
+                let path = dir.join("upstream_known_hosts");
+                write_readable(&path, body)?;
+                Some(path)
+            }
+        };
 
         Ok(Session {
             dir,
@@ -141,8 +301,11 @@ impl Session {
             known_hosts,
             insteadof,
             key: key.to_path_buf(),
-            access,
-            repos: repos.to_vec(),
+            access: req.access,
+            repos: req.repos.to_vec(),
+            upstream: req.upstream,
+            upstream_known_hosts,
+            address: req.address,
         })
     }
 
@@ -151,12 +314,74 @@ impl Session {
         self.repos.join(" ")
     }
 
+    /// The value the policy file carries for `GIT_GATEWAY_KNOWN_HOSTS`: the path the mount
+    /// lands on inside the sidecar, or empty so the gate falls back to the baked GitHub file.
+    pub fn known_hosts_env(&self) -> String {
+        match self.upstream_known_hosts {
+            Some(_) => UPSTREAM_KNOWN_HOSTS.into(),
+            None => String::new(),
+        }
+    }
+
+    /// The compose variables the sidecar's layer substitutes.
+    ///
+    /// Every name here appears in `assets/compose.gitgateway.yml`, which is the only file
+    /// that reads them; a test asserts that, because a variable set with nothing
+    /// substituting it is silently no configuration at all.
+    pub fn compose_env(&self) -> Vec<(String, String)> {
+        let p = |path: &Path| path.display().to_string();
+        vec![
+            ("CLAUDE_GIT_KEY".into(), p(&self.key)),
+            ("CLAUDE_GIT_AUTHORIZED".into(), p(&self.authorized)),
+            ("CLAUDE_GIT_CLIENT_KEY".into(), p(&self.client_key)),
+            ("CLAUDE_GIT_SSH_CONFIG".into(), p(&self.ssh_config)),
+            ("CLAUDE_GIT_HOST_KEY".into(), p(&self.host_key)),
+            ("CLAUDE_GIT_KNOWN_HOSTS".into(), p(&self.known_hosts)),
+            ("CLAUDE_GIT_INSTEADOF".into(), p(&self.insteadof)),
+            ("CLAUDE_GIT_PUSH".into(), self.access.push_env().into()),
+            ("CLAUDE_GIT_REPOS".into(), self.repos_env()),
+            ("CLAUDE_GIT_UPSTREAM".into(), self.upstream.destination()),
+            ("CLAUDE_GIT_UPSTREAM_PORT".into(), self.upstream.port_env()),
+            // The path the mount lands on inside the sidecar, not the host path: this one is
+            // read by `git-policy` in the sidecar, and is empty for GitHub, whose key the
+            // image carries.
+            (
+                "CLAUDE_GIT_UPSTREAM_KNOWN_HOSTS".into(),
+                self.known_hosts_env(),
+            ),
+        ]
+    }
+
     /// What the run should say about the boundary it just widened.
     pub fn describe(&self) -> Vec<String> {
         let mut v = vec![format!(
             "GIT GATEWAY: {} mounted into the sidecar only; the workspace cannot read it",
             self.key.display()
         )];
+        v.push(format!(
+            "             upstream: {}{}",
+            self.upstream.destination(),
+            match self.upstream.port {
+                Some(p) => format!(" port {p}"),
+                None => String::new(),
+            }
+        ));
+        // Which key the far side is checked against, said out loud because the two answers
+        // are verified by different files with different provenance: one keyscanned at image
+        // build, one taken from the host's own known_hosts for this run.
+        match (&self.upstream_known_hosts, &self.address) {
+            (None, _) => {
+                v.push("             host key: the image's build-time keyscan of github.com".into())
+            }
+            (Some(_), None) => v.push(format!(
+                "             host key: this host's known_hosts entry for {}",
+                self.upstream.known_hosts_name()
+            )),
+            (Some(_), Some(addr)) => v.push(format!(
+                "             host key: this host's known_hosts entry for {}, pinned to {addr}",
+                self.upstream.known_hosts_name()
+            )),
+        }
         match self.access {
             Access::Read => v.push("             fetch and clone permitted; push refused".into()),
             Access::Push => v.push("             fetch, clone and PUSH permitted".into()),
@@ -214,22 +439,115 @@ fn ssh_client_config() -> String {
     )
 }
 
-/// Point every spelling of a GitHub remote at the sidecar.
+/// Point every spelling of the upstream's remotes at the sidecar.
 ///
 /// The user's own remotes are left alone: rewriting `origin` would edit a repository this
 /// program only borrows, and would survive the run. A url rewrite is per-process
 /// configuration and disappears with the container.
 ///
-/// HTTPS is rewritten as well as SSH so that a repository cloned either way works without
-/// the user having to know which transport the gateway speaks.
-fn url_rewrite() -> String {
+/// For GitHub, HTTPS is rewritten as well as SSH so that a repository cloned either way
+/// works without the user having to know which transport the gateway speaks. No other
+/// upstream gets that line: a self-hosted host serving git over SSH is not thereby serving
+/// the same repositories over HTTPS, and rewriting an HTTPS remote that the sidecar cannot
+/// carry would turn a working clone into a refusal.
+///
+/// Two sections, not one, and the difference is the trailing slash. Git rewrites a prefix
+/// and leaves the rest of the url alone, so `ssh://u@h/srv/git/x` must land on
+/// `git-gateway:/srv/git/x` with its leading slash intact -- the path is absolute on the far
+/// side. The scp-like `u@h:srv/git/x` carries no such slash and is relative to that
+/// account's home, which is the other section.
+fn url_rewrite(up: &Upstream) -> String {
+    if up.is_github() {
+        return format!(
+            "# Generated by claude-container for this run. Do not edit; it is rewritten.\n\
+             [url \"{SERVICE}:\"]\n\
+             \tinsteadOf = git@github.com:\n\
+             \tinsteadOf = ssh://git@github.com/\n\
+             \tinsteadOf = https://github.com/\n"
+        );
+    }
+
+    let host = &up.host;
+    let dest = up.destination();
+    let mut relative = vec![format!("{dest}:"), format!("{host}:")];
+    let mut absolute = vec![format!("ssh://{dest}/"), format!("ssh://{host}/")];
+    // A remote written against a port only the host's ~/.ssh/config knows about still names
+    // that port in the url when it was cloned with one, and that spelling is not the same
+    // string as the portless one. Both are rewritten; the sidecar applies the port it was
+    // configured with either way.
+    if let Some(p) = up.port {
+        absolute.push(format!("ssh://{dest}:{p}/"));
+        absolute.push(format!("ssh://{host}:{p}/"));
+    }
+
+    // The userless spellings are rewritten too. A remote that names no user takes the
+    // local account's name, which inside the workspace is `node` and names nobody on the far
+    // side; the sidecar connects as the user this run configured regardless.
+    let section = |target: &str, spellings: &[String]| {
+        let mut out = format!("[url \"{target}\"]\n");
+        for s in spellings {
+            out.push_str(&format!("\tinsteadOf = {s}\n"));
+        }
+        out
+    };
+    relative.dedup();
+    absolute.dedup();
     format!(
-        "# Generated by claude-container for this run. Do not edit; it is rewritten.\n\
-         [url \"{SERVICE}:\"]\n\
-         \tinsteadOf = git@github.com:\n\
-         \tinsteadOf = ssh://git@github.com/\n\
-         \tinsteadOf = https://github.com/\n"
+        "# Generated by claude-container for this run. Do not edit; it is rewritten.\n{}{}",
+        section(&format!("{SERVICE}:"), &relative),
+        section(&format!("{SERVICE}:/"), &absolute),
     )
+}
+
+/// The upstream's host key, taken from the host's own `known_hosts` rather than learned.
+///
+/// The sidecar verifies the far side or it does not connect, and the material for that check
+/// has to come from somewhere the workspace never touched. The host's `known_hosts` is that
+/// somewhere: it records keys the user accepted themselves, on connections this program had
+/// no part in. Nothing here falls back to `ssh-keyscan`, which would accept whatever answers
+/// on the network at the moment the run starts and call the result verification.
+///
+/// `ssh-keygen -F` does the reading, so a hashed file is searched the way ssh searches it and
+/// the entry stays hashed on the way through. Only the matched lines are carried: the rest of
+/// the file names hosts this run has no business reaching.
+pub fn upstream_known_hosts(up: &Upstream, source: &Path) -> Result<String, String> {
+    let name = up.known_hosts_name();
+    let out = Command::new("ssh-keygen")
+        .arg("-F")
+        .arg(&name)
+        .arg("-f")
+        .arg(source)
+        .output()
+        .map_err(|e| format!("could not run ssh-keygen: {e}"))?;
+
+    // `ssh-keygen -F` prints `# Host ... found: line N` above each match, and exits 1 for no
+    // match on some versions and 0 on others. The lines are what is read, not the status.
+    let found: String = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
+        .fold(String::new(), |mut acc, l| {
+            acc.push_str(l);
+            acc.push('\n');
+            acc
+        });
+
+    if found.is_empty() {
+        let port = match up.port {
+            Some(p) => format!("-p {p} "),
+            None => String::new(),
+        };
+        return Err(format!(
+            "no host key for {name} in {}.\n\
+             \x20      The sidecar verifies the upstream rather than accepting the first key it\n\
+             \x20      meets, so a run with nothing to check against does not start. Connect to\n\
+             \x20      the host once from here, or add the entry deliberately:\n\
+             \x20        ssh-keyscan {port}{} >> {}",
+            source.display(),
+            up.host,
+            source.display()
+        ));
+    }
+    Ok(found)
 }
 
 /// A private directory for this run's generated keys.
@@ -280,13 +598,17 @@ fn write_private(path: &Path, body: &str) -> Result<(), String> {
     restrict(path, 0o600)
 }
 
-/// For the one generated file that is read by an account other than the one writing it.
+/// For a generated file that is read by an account other than the one writing it.
+///
+/// Two files: the sidecar's `authorized_keys`, and the upstream's `known_hosts` on a run that
+/// mounts one. Both are read by `gitgw` inside the sidecar, and neither is a secret -- a
+/// public key and a forced command in the first, and host keys `ssh-keyscan` hands to anyone
+/// who asks in the second.
 ///
 /// sshd lowers itself to `gitgw` before opening `AuthorizedKeysFile`, which is what makes a
 /// root-squashed home directory fail to authenticate and what happens here for the same
 /// reason: rootless podman maps the invoking user to root inside the container, so a 0600
-/// file arrives owned by root and the account sshd drops to cannot read it. The contents are
-/// a public key and a forced command, neither of which is a secret.
+/// file arrives owned by root and the account sshd drops to cannot read it.
 ///
 /// 0644 rather than 0640: the group inside the sidecar is whatever the host uid maps onto,
 /// which is not a thing this program can name. Not writable by anyone but the owner, which
@@ -327,6 +649,18 @@ pub fn or_fail<T>(r: Result<T, String>) -> T {
 mod tests {
     use super::*;
 
+    /// A GitHub request, which is what every case predating `--git-upstream` describes.
+    fn github_req<'a>(key: &'a Path, access: Access, repos: &'a [String]) -> Request<'a> {
+        Request {
+            key,
+            access,
+            repos,
+            upstream: Upstream::github(),
+            known_hosts: None,
+            address: None,
+        }
+    }
+
     #[test]
     fn push_is_opt_in_and_spelled_one_way() {
         assert_eq!(Access::parse(None).unwrap(), Access::Read);
@@ -352,7 +686,7 @@ mod tests {
 
     #[test]
     fn every_github_spelling_is_rewritten_to_the_sidecar() {
-        let c = url_rewrite();
+        let c = url_rewrite(&Upstream::github());
         for spelling in [
             "git@github.com:",
             "ssh://git@github.com/",
@@ -361,6 +695,167 @@ mod tests {
             assert!(c.contains(&format!("insteadOf = {spelling}")), "{c}");
         }
         assert!(c.contains(&format!("[url \"{SERVICE}:\"]")), "{c}");
+    }
+
+    #[test]
+    fn an_upstream_is_a_user_a_host_and_maybe_a_port() {
+        assert_eq!(
+            Upstream::parse("umbrel@umbrel.local").unwrap(),
+            Upstream {
+                user: "umbrel".into(),
+                host: "umbrel.local".into(),
+                port: None
+            }
+        );
+        assert_eq!(Upstream::parse("git@h:2222").unwrap().port, Some(2222));
+        // The user is not defaulted: the sidecar's own account name is `gitgw`, which names
+        // nothing on the far side, and a silent default would connect as it.
+        assert!(Upstream::parse("umbrel.local").is_err());
+        assert!(Upstream::parse("@umbrel.local").is_err());
+        assert!(Upstream::parse("umbrel@").is_err());
+        assert!(Upstream::parse("umbrel@h:not-a-port").is_err());
+        // The host reaches an ssh argument, a compose entry and a git configuration key.
+        // Rejected here rather than escaped in three places.
+        for bad in ["u@h ost", "u@h;id", "u@h$(id)", "u@h/x", "u@[::1]"] {
+            assert!(Upstream::parse(bad).is_err(), "{bad} should not parse");
+        }
+    }
+
+    #[test]
+    fn only_the_default_port_reads_github_off_the_baked_key() {
+        assert!(Upstream::github().is_github());
+        assert!(Upstream::parse("git@github.com").unwrap().is_github());
+        // The baked entry is spelled unbracketed, which is the only form ssh consults on
+        // port 22 -- and never the form it consults on any other.
+        assert!(!Upstream::parse("git@github.com:443").unwrap().is_github());
+        assert!(!Upstream::parse("umbrel@umbrel.local").unwrap().is_github());
+    }
+
+    #[test]
+    fn the_upstream_is_looked_up_the_way_ssh_looks_it_up() {
+        assert_eq!(Upstream::github().known_hosts_name(), "github.com");
+        assert_eq!(
+            Upstream::parse("u@h:2222").unwrap().known_hosts_name(),
+            "[h]:2222"
+        );
+        // The port is not in the destination: `user@host:port` is not a spelling ssh takes.
+        assert_eq!(Upstream::parse("u@h:2222").unwrap().destination(), "u@h");
+        assert_eq!(Upstream::parse("u@h:2222").unwrap().port_env(), "2222");
+        assert_eq!(Upstream::github().port_env(), "");
+    }
+
+    #[test]
+    fn a_generic_upstream_keeps_the_leading_slash_of_an_absolute_path() {
+        let c = url_rewrite(&Upstream::parse("umbrel@umbrel.local").unwrap());
+        // `ssh://u@h/srv/git/x` must land on `git-gateway:/srv/git/x`: the path is absolute
+        // on the far side, and a rewrite that ate the slash would ask for `srv/git/x`
+        // relative to that account's home instead.
+        assert!(c.contains("[url \"git-gateway:/\"]"), "{c}");
+        assert!(c.contains("insteadOf = ssh://umbrel@umbrel.local/"), "{c}");
+        // The scp-like spelling is already relative, and keeps no slash.
+        assert!(c.contains("[url \"git-gateway:\"]"), "{c}");
+        assert!(c.contains("insteadOf = umbrel@umbrel.local:"), "{c}");
+        // HTTPS belongs to GitHub alone: a host serving git over SSH is not thereby serving
+        // the same repositories over HTTPS, and the sidecar carries no HTTP at all.
+        assert!(!c.contains("https://"), "{c}");
+    }
+
+    #[test]
+    fn a_ported_upstream_is_rewritten_with_and_without_its_port() {
+        let c = url_rewrite(&Upstream::parse("umbrel@umbrel.local:2222").unwrap());
+        assert!(
+            c.contains("insteadOf = ssh://umbrel@umbrel.local:2222/"),
+            "{c}"
+        );
+        assert!(c.contains("insteadOf = ssh://umbrel@umbrel.local/"), "{c}");
+        // A remote naming no user takes the local account's, which inside the workspace is
+        // `node`. The sidecar connects as the configured user either way.
+        assert!(c.contains("insteadOf = umbrel.local:"), "{c}");
+    }
+
+    #[test]
+    fn the_upstream_host_key_comes_from_the_host_rather_than_the_wire() {
+        if Command::new("ssh-keygen").arg("-?").output().is_err() {
+            return;
+        }
+        let dir = run_dir().unwrap();
+        let kh = dir.join("known_hosts");
+        fs::write(
+            &kh,
+            "umbrel.local ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGnotreal
+             other.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGalsonot
+",
+        )
+        .unwrap();
+
+        let up = Upstream::parse("umbrel@umbrel.local").unwrap();
+        let got = upstream_known_hosts(&up, &kh).unwrap();
+        assert!(got.contains("AAAAC3NzaC1lZDI1NTE5AAAAIGnotreal"), "{got}");
+        // Only the matched host travels. The rest of the file names hosts this run has no
+        // business reaching, and a whole-file copy would carry them into the sidecar.
+        assert!(!got.contains("other.example"), "{got}");
+        // `ssh-keygen -F` prints `# Host ... found: line N` above each match; the sidecar
+        // parses this file rather than displaying it.
+        assert!(!got.contains('#'), "{got}");
+
+        // A host with no recorded key stops the run. Trusting the first key on the wire is
+        // what this whole path exists to avoid, so there is no fallback to keyscan.
+        let Err(e) = upstream_known_hosts(&Upstream::parse("u@nothing.here").unwrap(), &kh) else {
+            panic!("an unrecorded host must not yield a known_hosts file");
+        };
+        assert!(e.contains("no host key for nothing.here"), "{e}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_compose_variable_the_sidecar_sets_is_read_by_its_layer() {
+        if Command::new("ssh-keygen").arg("-?").output().is_err() {
+            return;
+        }
+        let fake_key = std::env::temp_dir().join(format!("cc-env-key-{}", std::process::id()));
+        fs::write(
+            &fake_key,
+            "not-a-real-key
+",
+        )
+        .unwrap();
+        let s = Session::prepare(github_req(&fake_key, Access::Read, &[])).unwrap();
+
+        // The two files are reconciled by nothing at run time: compose substitutes a name it
+        // finds and leaves an unset one empty, so a variable set here and not read there is
+        // configuration that silently did not arrive.
+        let layer = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/compose.gitgateway.yml"),
+        )
+        .expect("the sidecar's compose layer ships in the crate");
+        for (name, _) in s.compose_env() {
+            assert!(
+                layer.contains(&format!("${{{name}")),
+                "{name} is set by the runner and substituted nowhere in the layer"
+            );
+        }
+        let _ = fs::remove_file(&fake_key);
+    }
+
+    #[test]
+    fn the_gate_falls_back_to_the_key_the_image_scanned() {
+        // `git-policy` compiles in the path the Dockerfile keyscans into, and neither file
+        // reads the other. A rename on one side is a gate verifying against a file that is
+        // not there, which presents as a host key warning rather than as a missing file.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let policy = fs::read_to_string(root.join("git-policy")).unwrap();
+        let dockerfile = fs::read_to_string(root.join("Dockerfile.gitgateway")).unwrap();
+        let default = policy
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("DEFAULT_KNOWN_HOSTS="))
+            .expect("git-policy names a default known_hosts");
+        assert!(
+            dockerfile.contains(&format!("> {default}")),
+            "{default} is not what Dockerfile.gitgateway keyscans into"
+        );
+        // And the per-run mount is somewhere else, or a --git-upstream run would overwrite
+        // the file a --github run depends on.
+        assert_ne!(default, UPSTREAM_KNOWN_HOSTS);
     }
 
     #[test]
@@ -387,7 +882,7 @@ mod tests {
         }
         let fake_key = std::env::temp_dir().join(format!("cc-mode-key-{}", std::process::id()));
         fs::write(&fake_key, "not-a-real-key\n").unwrap();
-        let s = Session::prepare(&fake_key, Access::Read, &[]).unwrap();
+        let s = Session::prepare(github_req(&fake_key, Access::Read, &[])).unwrap();
 
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&s.authorized), 0o644, "sshd reads this as gitgw");
@@ -487,7 +982,8 @@ mod tests {
         // Destructured rather than `unwrap_err`, which would need `Session: Debug`.
         // Deriving that on a type holding the path to a credential is a way for the path
         // to reach a log by accident, and the test does not need it.
-        let Err(e) = Session::prepare(Path::new("/definitely/not/here"), Access::Read, &[]) else {
+        let missing = Path::new("/definitely/not/here");
+        let Err(e) = Session::prepare(github_req(missing, Access::Read, &[])) else {
             panic!("a missing key must not yield a session");
         };
         assert!(e.contains("no such key"), "{e}");
@@ -502,7 +998,8 @@ mod tests {
         let fake_key = std::env::temp_dir().join(format!("cc-fake-key-{}", std::process::id()));
         fs::write(&fake_key, "not-a-real-key\n").unwrap();
 
-        let s = Session::prepare(&fake_key, Access::Push, &["lmmx/repo".into()]).unwrap();
+        let repos = vec!["lmmx/repo".to_string()];
+        let s = Session::prepare(github_req(&fake_key, Access::Push, &repos)).unwrap();
         let dir = s.dir.clone();
         assert!(s.client_key.exists());
         assert!(s.authorized.exists());

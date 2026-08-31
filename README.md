@@ -165,7 +165,14 @@ claude-container --github ~/repo           # works with GitHub: clone, fetch, gh
 claude-container --github=push ~/repo      # and push
 ```
 
-Two flags narrow what `--github` opened, and both require it:
+A git host that is not GitHub is the same sidecar pointed elsewhere:
+
+```shell
+claude-container --git-upstream umbrel@umbrel.local ~/repo             # fetch
+claude-container --git-upstream umbrel@umbrel.local --git-push ~/repo  # and push
+```
+
+Two flags narrow what either of those opened, and both need one of them:
 
 ```shell
 --git-repo lmmx/one-repo                   # only this repository, repeatable
@@ -191,6 +198,52 @@ GIT GATEWAY: /home/you/.ssh/id_ed25519 mounted into the sidecar only; the worksp
              fetch and clone permitted; push refused
              any repository the key reaches (no --git-repo given)
 ```
+
+### A git host that is not GitHub
+
+`--git-upstream user@host[:port]` runs the same sidecar against your own git server. The
+key is mounted into the sidecar and nowhere else, the same forced command decides which
+operations are carried, `--git-push` opens write the way `--github=push` does, and
+`--git-repo` narrows the target the same way. Two things differ, and both are things the
+image knows about GitHub and cannot know about your host.
+
+**The host key comes from your `~/.ssh/known_hosts`**, narrowed to the one host, and is
+mounted into the sidecar for the outbound hop to verify against. There is no fall back to
+`ssh-keyscan`, which would accept whatever answered on the network at the moment the run
+started; a host with no entry stops the run:
+
+```
+ERROR: git gateway: no host key for umbrel.local in /home/you/.ssh/known_hosts.
+       The sidecar verifies the upstream rather than accepting the first key it
+       meets, so a run with nothing to check against does not start. Connect to
+       the host once from here, or add the entry deliberately:
+         ssh-keyscan umbrel.local >> /home/you/.ssh/known_hosts
+```
+
+**The name is resolved here and pinned there.** `umbrel.local` is an mDNS name: it is
+answered by multicast on your segment, through `nss-mdns` and Avahi, and a container
+resolves through a stub that forwards to upstream nameservers no mDNS responder answers.
+So the runner resolves it on the host and writes the address into the sidecar's
+`/etc/hosts`. The workspace is never given the name at all — its remotes are rewritten to
+the sidecar, which is the only thing that knows where the upstream is.
+
+Your existing remotes keep working. Every spelling of the upstream is rewritten to the
+sidecar for the life of the container, absolute paths included:
+
+```
+ssh://umbrel@umbrel.local/srv/git/x.git   ->  git-gateway:/srv/git/x.git
+umbrel@umbrel.local:git/x.git             ->  git-gateway:git/x.git
+```
+
+HTTPS is not rewritten, unlike the GitHub case: a host serving git over SSH is not thereby
+serving the same repositories over HTTPS, and the sidecar carries no HTTP.
+
+`--git-upstream` implies `--git` and nothing else. It opens no allowlist group, because a
+self-hosted git host reached over SSH through the sidecar is not an HTTP destination the
+proxy has any part in — the workspace still sees Anthropic only.
+
+One sidecar carries one destination, so `--github` and `--git-upstream` conflict. A session
+that needs both is two sessions.
 
 ### What the sidecar is for
 
@@ -263,7 +316,9 @@ and is worth preferring over an account key. Name one with `--git-key`.
 
 With `--github` and no key at `~/.ssh/id_ed25519`, the run continues without the sidecar
 and says so: public clone and fetch over HTTPS and `gh` still work, private read and push
-do not. `--github=push` fails instead, since it names an operation that cannot happen.
+do not. `--github=push` fails instead, since it names an operation that cannot happen. So
+does `--git-upstream` with no key, at either access level: it grants nothing but the
+sidecar, so a run of it without one is a run of nothing.
 
 ### What the gitconfig mount does not carry
 
@@ -470,7 +525,7 @@ writes out at run time.
 | `src/host.rs` | SELinux, cgroup delegation, XDG paths. |
 | `src/assets.rs` | Embedding the stack below, and writing it out. |
 | `src/allow.rs` | Named host groups and the squid fragment they compile to. |
-| `src/gitgateway.rs` | The sidecar's per-run keys, url rewrite and policy environment. |
+| `src/gitgateway.rs` | The sidecar's per-run keys, url rewrite, upstream and policy environment. |
 | `assets/Dockerfile.gitgateway` | Git sidecar image. Alpine, pinned OpenSSH, pinned host key. |
 | `assets/sshd_gitgateway.conf` | Its sshd: key auth, forced command, no forwarding of any kind. |
 | `assets/git-policy` | The forced command. Reads the git operation and decides. |
@@ -519,6 +574,15 @@ Config is kept out of your host Claude install: `~/.claude-container.json` and
 - **The sidecar restricts the operation, not its content.** `--github=push` lets the agent
   push, and a push carrying a secret out of the workspace is the same operation as a push
   carrying a fix. `--git-repo` narrows the target; nothing narrows the payload.
+- **One sidecar carries one destination.** `--github` and `--git-upstream` conflict: the
+  sidecar holds one key and dials one host, and the workspace's url rewrite collapses every
+  remote onto the service name, so nothing downstream could tell two upstreams apart. A
+  second upstream needs a second account on the sidecar's sshd, with its own
+  `authorized_keys` and its own forced-command environment; not done.
+- **A pinned address is pinned for the run.** `--git-upstream` resolves the name here and
+  writes the answer into the sidecar's `/etc/hosts`. A DHCP lease that moves mid-session is
+  a connection refused until the next run, which is the direction to fail in but is still a
+  failure the log attributes to the network.
 - **Concurrent sessions share one compose project.** The project name is the constant
   `claude-container`, so two sessions at once share a gateway: the first to exit tears
   down the other's proxy and attributes its traffic to the wrong session in the log. Fix

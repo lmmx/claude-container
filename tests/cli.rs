@@ -252,6 +252,7 @@ fn plan_input<'a>(
     PlanInput {
         gateway: true,
         git_gateway: false,
+        git_upstream: None,
         headless: false,
         ro_workspace,
         workspace,
@@ -430,16 +431,128 @@ fn a_gateway_mode_that_does_not_exist_is_refused() {
 }
 
 #[test]
-fn the_key_and_repo_flags_need_github() {
+fn the_key_and_repo_flags_need_a_sidecar() {
     // Naming a key without starting the sidecar would mount it nowhere, which is a
-    // request that cannot be honoured rather than one with no effect.
+    // request that cannot be honoured rather than one with no effect. The parser cannot
+    // state it -- `requires` is a conjunction and two flags start a sidecar -- so it is
+    // asserted on the check that replaced it.
+    assert_eq!(
+        parse(&["--git-key", "/k", "/ws"]).sidecar_flag_without_sidecar(),
+        Some("--git-key")
+    );
+    assert_eq!(
+        parse(&["--git-repo", "lmmx/repo", "/ws"]).sidecar_flag_without_sidecar(),
+        Some("--git-repo")
+    );
+
+    // Either flag satisfies it, which is the whole reason the parser could not.
     for words in [
-        ["--git-key", "/k", "/ws"].as_slice(),
-        ["--git-repo", "lmmx/repo", "/ws"].as_slice(),
+        ["--github", "--git-key", "/k", "/ws"].as_slice(),
+        ["--git-upstream", "u@h", "--git-key", "/k", "/ws"].as_slice(),
+        ["--github", "--git-repo", "lmmx/repo", "/ws"].as_slice(),
+        ["--git-upstream", "u@h", "--git-repo", "/srv/git/x", "/ws"].as_slice(),
+    ] {
+        assert_eq!(
+            parse(words).sidecar_flag_without_sidecar(),
+            None,
+            "{words:?}"
+        );
+    }
+}
+
+#[test]
+fn one_sidecar_carries_one_upstream() {
+    // The sidecar holds one credential and dials one destination; naming two is a request
+    // for something it is not shaped to be, and is refused at parse time rather than by
+    // one of them silently winning.
+    let e = parse_err(&["--github", "--git-upstream", "umbrel@umbrel.local", "/ws"]);
+    assert!(
+        e.contains("--git-upstream") || e.contains("--github"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_generic_upstream_needs_the_caged_network_too() {
+    // Same conflict as --github, and for the same reason: --no-gateway drops the layer
+    // that declares the network the sidecar attaches to.
+    let e = parse_err(&["--no-gateway", "--git-upstream", "u@h", "/ws"]);
+    assert!(e.contains("no-gateway"), "{e}");
+}
+
+#[test]
+fn push_and_known_hosts_belong_to_the_generic_upstream() {
+    // Both describe a --git-upstream run. Under --github the access is a value on the flag
+    // and the host key is baked, so either one alone names a run that cannot use it.
+    for words in [
+        ["--git-push", "/ws"].as_slice(),
+        ["--git-known-hosts", "/k", "/ws"].as_slice(),
     ] {
         let e = parse_err(words);
-        assert!(e.contains("--github"), "{e}");
+        assert!(e.contains("--git-upstream"), "{e}");
     }
+    let a = parse(&["--git-upstream", "umbrel@umbrel.local", "--git-push", "/ws"]);
+    assert!(a.git_push);
+    assert_eq!(a.git_upstream.as_deref(), Some("umbrel@umbrel.local"));
+}
+
+#[test]
+fn a_generic_upstream_pins_its_address_and_its_host_key_into_the_sidecar() {
+    // The two per-run facts about an upstream the image was not built against. The address
+    // is here because a container resolves through a stub no mDNS responder answers, and
+    // the host key is here because it comes from this machine's known_hosts.
+    let ws = PathBuf::from("/ws");
+    let kh = PathBuf::from("/run/gitgw/upstream_known_hosts");
+    let mut input = plan_input(&ws, &[], false, None);
+    input.git_gateway = true;
+    input.git_upstream = Some(compose::UpstreamLayer {
+        host: "umbrel.local",
+        address: Some("192.168.1.42"),
+        known_hosts: &kh,
+    });
+
+    let yaml = compose::override_yaml(&input).unwrap();
+    assert!(yaml.contains("  git-gateway:\n"), "{yaml}");
+    assert!(yaml.contains("- \"umbrel.local:192.168.1.42\""), "{yaml}");
+    assert!(
+        yaml.contains("- /run/gitgw/upstream_known_hosts:/etc/ssh/upstream_known_hosts:ro"),
+        "{yaml}"
+    );
+    // Read-only, like every other credential-shaped mount the sidecar takes: the gate does
+    // not rewrite the list it is checking the far side against.
+    assert!(!yaml.contains("upstream_known_hosts:rw"), "{yaml}");
+    // The workspace is not given the name at all. Its remotes are rewritten to the sidecar,
+    // so a workspace that could resolve the upstream could also try to reach it directly.
+    let workspace_half = yaml.split("  git-gateway:").next().unwrap();
+    assert!(!workspace_half.contains("umbrel.local"), "{yaml}");
+}
+
+#[test]
+fn an_upstream_named_by_address_pins_nothing() {
+    let ws = PathBuf::from("/ws");
+    let kh = PathBuf::from("/run/gitgw/upstream_known_hosts");
+    let mut input = plan_input(&ws, &[], false, None);
+    input.git_gateway = true;
+    input.git_upstream = Some(compose::UpstreamLayer {
+        host: "192.168.1.42",
+        address: None,
+        known_hosts: &kh,
+    });
+
+    let yaml = compose::override_yaml(&input).unwrap();
+    // An /etc/hosts line mapping an address to itself is not a thing to write.
+    assert!(!yaml.contains("extra_hosts"), "{yaml}");
+    assert!(yaml.contains("/etc/ssh/upstream_known_hosts:ro"), "{yaml}");
+}
+
+#[test]
+fn a_github_sidecar_generates_no_layer_of_its_own() {
+    // GitHub's key is baked and its name is answered by public DNS, so the generated layer
+    // has nothing to say about the service `compose.gitgateway.yml` already declares.
+    let ws = PathBuf::from("/ws");
+    let mut input = plan_input(&ws, &[], false, None);
+    input.git_gateway = true;
+    assert!(compose::override_yaml(&input).is_none());
 }
 
 #[test]
